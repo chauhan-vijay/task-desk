@@ -9,8 +9,9 @@ sources:
   - _bmad-output/prd-task-desk/prd-task-desk.md
 companions:
   - _bmad-output/prd-task-desk/prd-task-desk.md
+  - _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md
 after: []
-refined: false
+refined: true
 risk: medium
 ---
 
@@ -23,6 +24,20 @@ Establishes the standalone Tauri v2 + React + TypeScript + Tailwind desktop shel
 ## Outcome
 
 App launches cold on Windows and Linux without admin rights, initializes SQLite in app-data, and passes schema migrations.
+
+## Requirements
+
+- R1: Launch a standalone Tauri v2 + React + TypeScript + Tailwind desktop shell that renders a ready window and focuses the initial view, verified by cold-start launch checks on Windows and Linux.
+- R2: Automatically create and open the bundled SQLite database (`rusqlite`, WAL mode, `PRAGMA foreign_keys = ON`) in Tauri's per-user OS `AppData` directory (never beside the executable) and run numbered idempotent schema migrations in a startup transaction before rendering, verified by migration unit/integration tests.
+- R3: Route all database reads and writes through Rust domain/DB services (`src-tauri/src/`) exposed via typed TypeScript Tauri IPC wrappers (`src/services/`) with `{ code, message }` error envelopes, verified by a zero-SQL-in-`src/` boundary check and IPC round-trip test.
+- R4: Instrument cold-start latency from Rust `main` entry to initial ready payload (`OKR-1`: `<= 2.0 s` floor, `<= 1.0 s` target) and build unsigned per-user Windows NSIS `.exe` (no admin rights) and Linux AppImage via GitHub Actions CI matrix (`OKR-4`), verified by CI matrix build and fresh-profile install launch.
+
+## Constraints
+
+- C1 (INV-3): **Local-only execution** — Never require internet, accounts, or external services; store SQLite in per-user OS `AppData`, never beside the executable.
+- C2 (INV-5, AD-1): **Service-layer DB boundary** — React components never contain raw SQL; all DB access passes through Rust services and typed `src/services/` IPC wrappers.
+- C3 (AD-4): **Bundled SQLite & startup migrations** — Bundle SQLite via `rusqlite` (`bundled`), enable WAL and foreign keys, and run numbered idempotent migrations in a transaction before first render.
+- C4 (AD-5): **Unsigned personal-distribution installers** — Ship unsigned Windows per-user NSIS `.exe` (no admin rights) and Linux AppImage via GitHub Actions CI matrix.
 
 ## Done when
 
@@ -39,7 +54,10 @@ App launches cold on Windows and Linux without admin rights, initializes SQLite 
 
 - parent — [_bmad-output/initiative-task-desk/initiative-task-desk.md](file:///home/vijay/repos/task-desk/_bmad-output/initiative-task-desk/initiative-task-desk.md), section Requirements (`R1`)
 - prd — [_bmad-output/prd-task-desk/prd-task-desk.md](file:///home/vijay/repos/task-desk/_bmad-output/prd-task-desk/prd-task-desk.md), section Epic map (`E01`)
+- arch-spine — [_bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md](file:///home/vijay/repos/task-desk/_bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md), sections Invariants and decisions (`AD-1`, `AD-4`, `AD-5`), Stack, Structural seed and operations
 
 ## Notes
 
-- Open question: Installer code signing (`OQ-2`) — whether Windows NSIS `.exe` and Linux AppImage require code signing or ship unsigned for personal/direct distribution in v1 (needed by E01 release packaging).
+- Decision (2026-12-03, AD-5): Resolved `OQ-2` — ship unsigned Windows per-user NSIS `.exe` (no admin rights) and Linux AppImage via GitHub Actions CI matrix; revisit code signing only if distributing publicly.
+- Decision (2026-12-03): Personal/hobby stakes and parent PRD + Architecture Spine settle E01 behavior; skipped `prd-epic` and unprompted specialist offers.
+- Decision (2026-12-03): Sequenced E01 into 2 stories (`#2` after `#1`) — Story 1 establishes the running Tauri v2 + SQLite + typed IPC shell, then Story 2 adds cold-start timing and CI/fresh-profile packaging verification.

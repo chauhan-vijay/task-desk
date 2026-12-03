@@ -1,0 +1,34 @@
+# Epic E01 — App Shell, Local Persistence & Packaging
+# Table order is build order. `id` is permanent, never reused.
+
+[[entry]]
+id = 1
+type = "story"
+title = "App launches cold with local SQLite migrations and typed IPC shell"
+description = "Task Desk launches as a standalone Tauri v2 desktop window, initializes bundled SQLite in per-user OS AppData with numbered startup migrations, and routes all reads/writes through typed IPC wrappers."
+verify = "App launches into a ready window with zero SQL in React, SQLite created in AppData with WAL and foreign keys enabled, and migration + IPC round-trip tests passing."
+covers = ["R1", "R2", "R3"]
+after = []
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md, sections Design paradigm and boundaries, AD-1, AD-4, Consistency conventions, Stack",
+  "prd — _bmad-output/prd-task-desk/prd-task-desk.md, section Epic map (E01)"
+]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Cold-start timing and Windows/Linux CI installers run on fresh profiles"
+description = "Cold-start latency is instrumented from Rust main entry to ready shell, and GitHub Actions builds unsigned per-user Windows NSIS .exe and Linux AppImage installers after tests pass. A person verifies installation and persistence on fresh Windows and Ubuntu user profiles."
+verify = "CI matrix produces Windows NSIS .exe and Linux AppImage artifacts after tests pass, cold-start timing logs <= 2.0 s floor (<= 1.0 s target), and fresh-profile installs launch and persist SQLite in AppData."
+covers = ["R4"]
+after = [1]
+hitl = true
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md, sections OKR-1 instrumentation, AD-5, Structural seed and operations",
+  "prd — _bmad-output/prd-task-desk/prd-task-desk.md, sections OKRs (OKR-1, OKR-4), Epic map (E01)"
+]
