@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppError } from './services/ipc';
 import { normalizeIpcError } from './services/ipc';
 import type { TodayLedger } from './services/ledger';
@@ -7,11 +7,20 @@ import type { AppHealth } from './services/system';
 import { getAppHealth } from './services/system';
 import { TodayView } from './views/TodayView';
 
+function getLocalTodayString(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function App() {
   const [health, setHealth] = useState<AppHealth | null>(null);
   const [ledger, setLedger] = useState<TodayLedger | null>(null);
   const [error, setError] = useState<AppError | null>(null);
   const [loading, setLoading] = useState(true);
+  const lastLocalDateRef = useRef<string>(getLocalTodayString());
 
   useEffect(() => {
     let cancelled = false;
@@ -41,6 +50,45 @@ export function App() {
     void loadStartup();
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function checkDateRollover() {
+      const currentLocalDate = getLocalTodayString();
+      if (currentLocalDate === lastLocalDateRef.current) {
+        return;
+      }
+      lastLocalDateRef.current = currentLocalDate;
+      try {
+        const refreshed = await listTodayTasks();
+        if (!cancelled) {
+          setLedger(refreshed);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(normalizeIpcError(err));
+        }
+      }
+    }
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === 'visible') {
+        void checkDateRollover();
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const intervalId = window.setInterval(() => {
+      void checkDateRollover();
+    }, 30_000);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(intervalId);
     };
   }, []);
 
