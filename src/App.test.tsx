@@ -841,4 +841,79 @@ describe('App Settings and label hierarchy management', () => {
     expect(screen.getByText('Historical unlabeled task')).toBeInTheDocument();
     expect(screen.getByRole('note')).toHaveTextContent(/Read-only/);
   });
+
+  it('archives all descendant labels in Settings when a parent label is archived', async () => {
+    const labelsStore = [
+      {
+        id: 'lbl-root',
+        name: 'Work',
+        parentId: null,
+        sortOrder: 0,
+        createdAt: '2026-12-01T10:00:00Z',
+        archivedAt: null as string | null,
+      },
+      {
+        id: 'lbl-child',
+        name: 'Support',
+        parentId: 'lbl-root',
+        sortOrder: 0,
+        createdAt: '2026-12-01T10:01:00Z',
+        archivedAt: null as string | null,
+      },
+    ];
+
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return { ...readyHealth, schemaVersion: 3 };
+      }
+      if (command === 'list_today_tasks') {
+        return { date: '2026-12-03', entries: [] };
+      }
+      if (command === 'list_labels') {
+        return labelsStore.filter((l) => l.archivedAt === null);
+      }
+      if (command === 'list_archived_labels') {
+        return labelsStore.filter((l) => l.archivedAt !== null);
+      }
+      if (command === 'archive_label') {
+        const { id } = args as { id: string };
+        const found = labelsStore.find((l) => l.id === id);
+        if (!found) {
+          throw { code: 'VALIDATION_ERROR', message: 'Label not found' };
+        }
+        const ts = '2026-12-03T14:20:00Z';
+        found.archivedAt = ts;
+        for (const item of labelsStore) {
+          if (item.parentId === id && item.archivedAt === null) {
+            item.archivedAt = ts;
+          }
+        }
+        return { ...found };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    await screen.findByLabelText('Add a task for Today');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+    expect(
+      await screen.findByText('Support', { selector: 'span' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Work' }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Work', { selector: 'span' }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText('Support', { selector: 'span' }),
+      ).not.toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByRole('button', { name: /Archived labels \(2\)/i }),
+    ).toBeInTheDocument();
+  });
 });

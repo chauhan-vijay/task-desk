@@ -217,41 +217,26 @@ pub fn reparent_label(
     Ok(label)
 }
 
-/// Archives an active label by recording an ISO-8601 `archived_at` timestamp,
-/// promoting any active children (`archived_at IS NULL`) to root (`parent_id = NULL`).
+/// Archives an active label and all of its active descendants by recording an ISO-8601 `archived_at` timestamp.
 /// Does not delete `labels` rows or mutate `tasks` / `task_day_entries`.
 pub fn archive_label(conn: &Connection, id: &str) -> Result<LabelDto, AppError> {
     let mut label = require_active_label(conn, id, "Target")?;
     let archived_at = Local::now().to_rfc3339();
 
-    let tx = conn.unchecked_transaction()?;
-
-    let child_ids: Vec<String> = {
-        let mut stmt = tx.prepare(
-            "SELECT id FROM labels
-             WHERE parent_id = ?1 AND archived_at IS NULL
-             ORDER BY sort_order ASC, created_at ASC",
-        )?;
-        let rows = stmt.query_map([id], |row| row.get(0))?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-
-    tx.execute(
-        "UPDATE labels SET archived_at = ?1 WHERE id = ?2",
-        rusqlite::params![archived_at, id],
+    conn.execute(
+        "WITH RECURSIVE subtree(id) AS (
+             SELECT ?1
+             UNION ALL
+             SELECT l.id
+             FROM labels l
+             JOIN subtree s ON l.parent_id = s.id
+         )
+         UPDATE labels
+         SET archived_at = ?2
+         WHERE id IN (SELECT id FROM subtree)
+           AND archived_at IS NULL",
+        rusqlite::params![id, archived_at],
     )?;
-
-    if !child_ids.is_empty() {
-        let base_sort_order = next_sibling_sort_order(&tx, None)?;
-        for (idx, child_id) in child_ids.iter().enumerate() {
-            tx.execute(
-                "UPDATE labels SET parent_id = NULL, sort_order = ?1 WHERE id = ?2",
-                rusqlite::params![base_sort_order + idx as i64, child_id],
-            )?;
-        }
-    }
-
-    tx.commit()?;
 
     label.archived_at = Some(archived_at);
     Ok(label)
@@ -488,22 +473,30 @@ mod tests {
     }
 
     #[test]
-    fn archive_parent_promotes_active_children_to_root() {
+    fn archive_parent_cascades_to_all_descendants() {
         let (_dir, conn) = setup_db();
 
         let root_a = create_label(&conn, "Work", None).expect("root A");
-        let _root_b = create_label(&conn, "Personal", None).expect("root B");
+        let root_b = create_label(&conn, "Personal", None).expect("root B");
         let child = create_label(&conn, "Support", Some(&root_a.id)).expect("child");
+        let grandchild = create_label(&conn, "Escalations", Some(&child.id)).expect("grandchild");
 
         archive_label(&conn, &root_a.id).expect("archive parent");
 
         let active = list_labels(&conn).expect("list active");
-        assert_eq!(active.len(), 2);
-        let promoted = active
-            .iter()
-            .find(|l| l.id == child.id)
-            .expect("child remains active");
-        assert_eq!(promoted.parent_id, None);
-        assert_eq!(promoted.sort_order, 2);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, root_b.id);
+
+        let archived = list_archived_labels(&conn).expect("list archived");
+        let archived_ids: HashSet<String> = archived.into_iter().map(|l| l.id).collect();
+        assert!(archived_ids.contains(&root_a.id));
+        assert!(archived_ids.contains(&child.id));
+        assert!(archived_ids.contains(&grandchild.id));
+
+        // Restoring child while root_a is still archived falls back safely to root.
+        let restored_child = restore_label(&conn, &child.id).expect("restore child");
+        assert!(restored_child.archived_at.is_none());
+        assert_eq!(restored_child.parent_id, None);
+        assert_eq!(restored_child.sort_order, 2);
     }
 }

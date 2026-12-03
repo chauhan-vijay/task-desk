@@ -179,18 +179,30 @@ export function SettingsView() {
     setError(null);
     try {
       const archived = await archiveLabel(labelId);
-      setLabels((prev) =>
-        prev
-          .filter((item) => item.id !== archived.id)
-          .map((item) =>
-            item.parentId === archived.id ? { ...item, parentId: null } : item,
-          ),
-      );
-      setArchivedLabels((prev) => [archived, ...prev]);
-      if (newParentId === archived.id) {
+
+      // Collect target label and all active descendants to mirror Rust cascading archive.
+      const archivedIds = new Set<string>([archived.id]);
+      const queue = [archived.id];
+      while (queue.length > 0) {
+        const currentId = queue.shift()!;
+        for (const item of labels) {
+          if (item.parentId === currentId && !archivedIds.has(item.id)) {
+            archivedIds.add(item.id);
+            queue.push(item.id);
+          }
+        }
+      }
+
+      const newlyArchived = labels
+        .filter((item) => archivedIds.has(item.id))
+        .map((item) => ({ ...item, archivedAt: archived.archivedAt }));
+
+      setLabels((prev) => prev.filter((item) => !archivedIds.has(item.id)));
+      setArchivedLabels((prev) => [...newlyArchived, ...prev]);
+      if (archivedIds.has(newParentId)) {
         setNewParentId('');
       }
-      if (editingId === archived.id) {
+      if (editingId && archivedIds.has(editingId)) {
         setEditingId(null);
         setEditingName('');
       }
