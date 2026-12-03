@@ -1,3 +1,5 @@
+pub mod ledger;
+
 use crate::error::AppError;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -96,7 +98,7 @@ mod tests {
             get_app_health(&conn, &db_path.to_string_lossy(), 42).expect("get_app_health");
         assert_eq!(health.status, "ready");
         assert!(health.db_ready);
-        assert_eq!(health.schema_version, 1);
+        assert_eq!(health.schema_version, 2);
         assert_eq!(health.startup_ms, 42);
 
         let json = serde_json::to_value(&health).expect("serialize AppHealth");

@@ -70,6 +70,9 @@ pub fn run_with_start_time(start: Instant) {
             commands::get_app_health,
             commands::get_setting,
             commands::set_setting,
+            commands::list_today_tasks,
+            commands::create_task_for_today,
+            commands::toggle_task_entry_completion,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Task Desk application");
