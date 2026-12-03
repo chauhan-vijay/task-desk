@@ -82,6 +82,17 @@ export function SettingsView() {
   }, []);
 
   const tree = useMemo(() => buildLabelTree(labels), [labels]);
+  const archivedTree = useMemo(
+    () =>
+      buildLabelTree(
+        [...archivedLabels].sort((a, b) => a.sortOrder - b.sortOrder),
+      ),
+    [archivedLabels],
+  );
+  const activeLabelsById = useMemo(
+    () => new Map(labels.map((label) => [label.id, label])),
+    [labels],
+  );
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -369,6 +380,60 @@ export function SettingsView() {
     );
   }
 
+  function renderArchivedNode(node: LabelTreeNode, depth: number) {
+    const { label, children } = node;
+    const indentPx = Math.min(depth, 5) * 20;
+    const activeParent =
+      depth === 0 && label.parentId
+        ? activeLabelsById.get(label.parentId)
+        : undefined;
+
+    return (
+      <li key={label.id} className="space-y-1.5">
+        <div
+          className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
+          style={{ marginLeft: `${indentPx}px` }}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {depth > 0 && (
+              <span className="text-xs text-slate-400" aria-hidden="true">
+                ↳
+              </span>
+            )}
+            <span
+              className={
+                depth === 0
+                  ? 'truncate text-sm font-semibold text-slate-700'
+                  : 'truncate text-sm font-medium text-slate-600'
+              }
+            >
+              {label.name}
+            </span>
+            {activeParent && (
+              <span className="shrink-0 text-xs text-slate-400">
+                in {activeParent.name}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label={`Restore ${label.name}`}
+            onClick={() => void handleRestore(label.id)}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            Restore
+          </button>
+        </div>
+
+        {children.length > 0 && (
+          <ul className="space-y-1.5">
+            {children.map((child) => renderArchivedNode(child, depth + 1))}
+          </ul>
+        )}
+      </li>
+    );
+  }
+
   return (
     <div className="space-y-5">
       <div>
@@ -454,25 +519,8 @@ export function SettingsView() {
                     No archived labels.
                   </p>
                 ) : (
-                  <ul className="space-y-1.5" aria-label="Archived labels">
-                    {archivedLabels.map((label) => (
-                      <li
-                        key={label.id}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
-                      >
-                        <span className="truncate text-sm text-slate-600">
-                          {label.name}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={`Restore ${label.name}`}
-                          onClick={() => void handleRestore(label.id)}
-                          className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                        >
-                          Restore
-                        </button>
-                      </li>
-                    ))}
+                  <ul className="space-y-2" aria-label="Archived labels">
+                    {archivedTree.map((node) => renderArchivedNode(node, 0))}
                   </ul>
                 )}
               </div>

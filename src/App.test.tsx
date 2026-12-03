@@ -790,13 +790,16 @@ describe('App Settings and label hierarchy management', () => {
     expect(parentSelect).not.toHaveTextContent('Support');
     expect(parentSelect).not.toHaveTextContent('Billing');
 
-    // Expand Archived labels section and restore Support -> restores Work + Support, keeps Billing archived.
+    // Expand Archived labels section and verify nested tree, then restore Support -> restores Work + Support, keeps Billing archived.
     fireEvent.click(
       screen.getByRole('button', { name: /Archived labels \(3\)/i }),
     );
-    expect(screen.getByText('Support')).toBeInTheDocument();
-    expect(screen.getByText('Billing')).toBeInTheDocument();
-    expect(screen.getByText('Work')).toBeInTheDocument();
+    const archivedTree = screen.getByRole('list', { name: 'Archived labels' });
+    const archivedWorkItem = screen.getByText('Work').closest('li');
+    expect(archivedWorkItem).not.toBeNull();
+    expect(archivedWorkItem).toHaveTextContent('Support');
+    expect(archivedWorkItem).toHaveTextContent('Billing');
+    expect(archivedTree).toHaveTextContent('Work');
 
     fireEvent.click(screen.getByRole('button', { name: 'Restore Support' }));
     await waitFor(() => {
