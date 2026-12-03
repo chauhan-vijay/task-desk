@@ -659,7 +659,7 @@ describe('App Settings and label hierarchy management', () => {
     });
   });
 
-  it('archives and restores labels in Settings with archived-parent root fallback', async () => {
+  it('archives and restores labels in Settings with ancestor restore and sibling isolation', async () => {
     const labelsStore: Array<{
       id: string;
       name: string;
@@ -677,11 +677,19 @@ describe('App Settings and label hierarchy management', () => {
         archivedAt: null,
       },
       {
-        id: 'lbl-child',
+        id: 'lbl-child-1',
         name: 'Support',
         parentId: 'lbl-parent',
         sortOrder: 0,
         createdAt: '2026-12-01T10:01:00Z',
+        archivedAt: null,
+      },
+      {
+        id: 'lbl-child-2',
+        name: 'Billing',
+        parentId: 'lbl-parent',
+        sortOrder: 1,
+        createdAt: '2026-12-01T10:02:00Z',
         archivedAt: null,
       },
     ];
@@ -705,7 +713,13 @@ describe('App Settings and label hierarchy management', () => {
         if (!found) {
           throw { code: 'VALIDATION_ERROR', message: 'Label not found' };
         }
-        found.archivedAt = '2026-12-03T14:00:00Z';
+        const ts = '2026-12-03T14:00:00Z';
+        found.archivedAt = ts;
+        for (const item of labelsStore) {
+          if (item.parentId === id && item.archivedAt === null) {
+            item.archivedAt = ts;
+          }
+        }
         return { ...found };
       }
       if (command === 'restore_label') {
@@ -714,13 +728,12 @@ describe('App Settings and label hierarchy management', () => {
         if (!found) {
           throw { code: 'VALIDATION_ERROR', message: 'Label not found' };
         }
-        found.archivedAt = null;
-        const parent = found.parentId
-          ? labelsStore.find((l) => l.id === found.parentId)
-          : null;
-        if (!parent || parent.archivedAt !== null) {
-          found.parentId = null;
-          found.sortOrder = 1;
+        let curr: typeof found | undefined = found;
+        while (curr) {
+          curr.archivedAt = null;
+          curr = curr.parentId
+            ? labelsStore.find((l) => l.id === curr!.parentId)
+            : undefined;
         }
         return { ...found };
       }
@@ -735,17 +748,7 @@ describe('App Settings and label hierarchy management', () => {
       await screen.findByText('Support', { selector: 'span' }),
     ).toBeInTheDocument();
 
-    // Archive Support and Work.
-    fireEvent.click(screen.getByRole('button', { name: 'Archive Support' }));
-    await waitFor(() => {
-      expect(
-        screen.queryByText('Support', { selector: 'span' }),
-      ).not.toBeInTheDocument();
-    });
-    expect(
-      screen.getByRole('button', { name: /Archived labels \(1\)/i }),
-    ).toBeInTheDocument();
-
+    // Archive Work -> cascades to Support and Billing.
     fireEvent.click(screen.getByRole('button', { name: 'Archive Work' }));
     await waitFor(() => {
       expect(
@@ -753,16 +756,18 @@ describe('App Settings and label hierarchy management', () => {
       ).not.toBeInTheDocument();
     });
 
-    // Parent dropdown in create form should no longer contain Work or Support.
+    // Parent dropdown in create form should no longer contain Work, Support, or Billing.
     const parentSelect = screen.getByLabelText('Parent label');
     expect(parentSelect).not.toHaveTextContent('Work');
     expect(parentSelect).not.toHaveTextContent('Support');
+    expect(parentSelect).not.toHaveTextContent('Billing');
 
-    // Expand Archived labels section and restore Support (whose parent Work is still archived).
+    // Expand Archived labels section and restore Support -> restores Work + Support, keeps Billing archived.
     fireEvent.click(
-      screen.getByRole('button', { name: /Archived labels \(2\)/i }),
+      screen.getByRole('button', { name: /Archived labels \(3\)/i }),
     );
     expect(screen.getByText('Support')).toBeInTheDocument();
+    expect(screen.getByText('Billing')).toBeInTheDocument();
     expect(screen.getByText('Work')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Restore Support' }));
@@ -772,10 +777,20 @@ describe('App Settings and label hierarchy management', () => {
       ).toBeInTheDocument();
     });
 
-    // Restored Support appears back in active hierarchy at root.
     const activeTree = screen.getByRole('list', { name: 'Labels hierarchy' });
+    expect(activeTree).toHaveTextContent('Work');
     expect(activeTree).toHaveTextContent('Support');
-    expect(screen.getByLabelText('Parent for Support')).toHaveValue('');
+    expect(activeTree).not.toHaveTextContent('Billing');
+    expect(screen.getByLabelText('Parent for Support')).toHaveValue('lbl-parent');
+
+    // Restore Billing -> unarchives under Work.
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Billing' }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /Archived labels \(0\)/i }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Parent for Billing')).toHaveValue('lbl-parent');
   });
 
   it('displays archived label name badge on historical ledger entries in TodayView', async () => {

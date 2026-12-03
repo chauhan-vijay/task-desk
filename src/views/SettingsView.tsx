@@ -215,11 +215,35 @@ export function SettingsView() {
     setError(null);
     try {
       const restored = await restoreLabel(labelId);
+
+      // Collect target label and any archived ancestors to mirror Rust ancestor restore.
+      const restoredIds = new Set<string>([restored.id]);
+      let currentParentId = restored.parentId;
+      while (currentParentId) {
+        if (restoredIds.has(currentParentId)) {
+          break;
+        }
+        const parent = archivedLabels.find(
+          (item) => item.id === currentParentId,
+        );
+        if (!parent) {
+          break;
+        }
+        restoredIds.add(parent.id);
+        currentParentId = parent.parentId;
+      }
+
+      const newlyRestored = archivedLabels
+        .filter((item) => restoredIds.has(item.id))
+        .map((item) =>
+          item.id === restored.id ? restored : { ...item, archivedAt: null },
+        );
+
       setArchivedLabels((prev) =>
-        prev.filter((item) => item.id !== restored.id),
+        prev.filter((item) => !restoredIds.has(item.id)),
       );
       setLabels((prev) =>
-        [...prev, restored].sort((a, b) => a.sortOrder - b.sortOrder),
+        [...prev, ...newlyRestored].sort((a, b) => a.sortOrder - b.sortOrder),
       );
     } catch (err) {
       setError(normalizeIpcError(err));
