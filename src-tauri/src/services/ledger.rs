@@ -1,7 +1,8 @@
 use crate::error::AppError;
-use chrono::Local;
-use rusqlite::{Connection, OptionalExtension};
+use chrono::{Local, NaiveDate};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -12,14 +13,35 @@ pub struct TaskDayEntryDto {
     pub task_date: String,
     pub status: String,
     pub title_snapshot: String,
+    pub label_id_snapshot: Option<String>,
     pub sort_order: i64,
+    pub carried_from_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CarryForwardPromptDto {
+    pub source_date: String,
+    pub pending_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodayLedgerDto {
     pub date: String,
+    pub today: String,
+    pub can_edit: bool,
     pub entries: Vec<TaskDayEntryDto>,
+    pub carry_forward_prompt: Option<CarryForwardPromptDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarDayCountDto {
+    pub date: String,
+    pub total: i64,
+    pub open: i64,
+    pub completed: i64,
 }
 
 /// Returns the current local calendar date as `YYYY-MM-DD`.
@@ -27,20 +49,180 @@ pub fn local_today_date() -> String {
     Local::now().format("%Y-%m-%d").to_string()
 }
 
-fn validate_date(date: &str) -> Result<&str, AppError> {
+/// Parses a strict `YYYY-MM-DD` local calendar date string.
+pub fn parse_local_date(date: &str) -> Result<NaiveDate, AppError> {
     let trimmed = date.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::validation("Task date must not be empty"));
+    if trimmed.len() != 10
+        || trimmed.as_bytes().get(4) != Some(&b'-')
+        || trimmed.as_bytes().get(7) != Some(&b'-')
+    {
+        return Err(AppError::validation(format!(
+            "Invalid date '{trimmed}': expected YYYY-MM-DD"
+        )));
     }
-    Ok(trimmed)
+
+    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        .map_err(|_| AppError::validation(format!("Invalid date '{trimmed}': expected YYYY-MM-DD")))
 }
 
-/// Lists all task day entries for `today` (`YYYY-MM-DD`) ordered by `sort_order`, then `created_at`.
-pub fn list_today_entries(conn: &Connection, today: &str) -> Result<TodayLedgerDto, AppError> {
-    let date = validate_date(today)?;
+/// Returns `true` only for `today` and `today - 1 day` (`D - 1`).
+pub fn is_editable_date(target: NaiveDate, today: NaiveDate) -> bool {
+    target == today || Some(target) == today.pred_opt()
+}
 
+fn read_setting_value(conn: &Connection, key: &str) -> Result<Option<String>, AppError> {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        [key],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn is_auto_carry_forward_enabled(conn: &Connection) -> Result<bool, AppError> {
+    let val = read_setting_value(conn, "auto_carry_forward")?;
+    Ok(!matches!(val.as_deref().map(str::trim), Some(v) if v.eq_ignore_ascii_case("false")))
+}
+
+fn find_most_recent_prior_date(
+    conn: &Connection,
+    today: &str,
+) -> Result<Option<String>, AppError> {
+    conn.query_row(
+        "SELECT MAX(task_date) FROM task_day_entries WHERE task_date < ?1",
+        [today],
+        |row| row.get(0),
+    )
+    .map_err(Into::into)
+}
+
+fn count_uncarried_open_entries(
+    conn: &Connection,
+    source_date: &str,
+    target_date: &str,
+) -> Result<i64, AppError> {
+    conn.query_row(
+        "SELECT COUNT(*)
+         FROM task_day_entries src
+         WHERE src.task_date = ?1
+           AND src.status = 'open'
+           AND NOT EXISTS (
+               SELECT 1 FROM task_day_entries dst
+               WHERE dst.task_id = src.task_id AND dst.task_date = ?2
+           )",
+        rusqlite::params![source_date, target_date],
+        |row| row.get(0),
+    )
+    .map_err(Into::into)
+}
+
+fn copy_open_entries(
+    tx: &Transaction<'_>,
+    source_date: &str,
+    target_date: &str,
+) -> Result<usize, AppError> {
+    let mut stmt = tx.prepare(
+        "SELECT src.id, src.task_id, src.title_snapshot, src.label_id_snapshot
+         FROM task_day_entries src
+         WHERE src.task_date = ?1
+           AND src.status = 'open'
+           AND NOT EXISTS (
+               SELECT 1 FROM task_day_entries dst
+               WHERE dst.task_id = src.task_id AND dst.task_date = ?2
+           )
+         ORDER BY src.sort_order ASC, src.created_at ASC",
+    )?;
+
+    let pending: Vec<(String, String, String, Option<String>)> = stmt
+        .query_map(rusqlite::params![source_date, target_date], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    drop(stmt);
+
+    if pending.is_empty() {
+        return Ok(0);
+    }
+
+    let base_sort_order: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM task_day_entries WHERE task_date = ?1",
+        [target_date],
+        |row| row.get(0),
+    )?;
+
+    let now = Local::now().to_rfc3339();
+    let mut inserted = 0usize;
+
+    for (idx, (src_id, task_id, title_snapshot, label_id_snapshot)) in pending.into_iter().enumerate()
+    {
+        let new_id = Uuid::new_v4().to_string();
+        let sort_order = base_sort_order + idx as i64;
+        let rows = tx.execute(
+            "INSERT OR IGNORE INTO task_day_entries
+                (id, task_id, task_date, status, title_snapshot, label_id_snapshot, sort_order, carried_from_entry_id, created_at)
+             SELECT ?1, ?2, ?3, 'open', ?4, ?5, ?6, ?7, ?8
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM task_day_entries e WHERE e.task_id = ?2 AND e.task_date = ?3
+             )",
+            rusqlite::params![
+                new_id,
+                task_id,
+                target_date,
+                title_snapshot,
+                label_id_snapshot,
+                sort_order,
+                src_id,
+                now
+            ],
+        )?;
+        inserted += rows;
+    }
+
+    Ok(inserted)
+}
+
+/// Checks the most recent prior ledger date `< today` for uncarried open tasks.
+/// If `auto_carry_forward` is enabled (default), copies them idempotently in a transaction.
+/// If disabled and not dismissed for `today`, returns a `CarryForwardPromptDto`.
+pub fn ensure_carry_forward(
+    conn: &mut Connection,
+    today: &str,
+) -> Result<Option<CarryForwardPromptDto>, AppError> {
+    let today_parsed = parse_local_date(today)?;
+    let today_str = today_parsed.format("%Y-%m-%d").to_string();
+
+    let Some(source_date) = find_most_recent_prior_date(conn, &today_str)? else {
+        return Ok(None);
+    };
+
+    let pending_count = count_uncarried_open_entries(conn, &source_date, &today_str)?;
+    if pending_count == 0 {
+        return Ok(None);
+    }
+
+    if is_auto_carry_forward_enabled(conn)? {
+        let tx = conn.transaction()?;
+        copy_open_entries(&tx, &source_date, &today_str)?;
+        tx.commit()?;
+        return Ok(None);
+    }
+
+    let dismissed_date = read_setting_value(conn, "carry_forward_dismissed_date")?;
+    if dismissed_date.as_deref().map(str::trim) == Some(today_str.as_str()) {
+        return Ok(None);
+    }
+
+    Ok(Some(CarryForwardPromptDto {
+        source_date,
+        pending_count,
+    }))
+}
+
+fn query_entries_for_date(conn: &Connection, date: &str) -> Result<Vec<TaskDayEntryDto>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT id, task_id, task_date, status, title_snapshot, sort_order
+        "SELECT id, task_id, task_date, status, title_snapshot, label_id_snapshot, sort_order, carried_from_entry_id
          FROM task_day_entries
          WHERE task_date = ?1
          ORDER BY sort_order ASC, created_at ASC",
@@ -53,7 +235,9 @@ pub fn list_today_entries(conn: &Connection, today: &str) -> Result<TodayLedgerD
             task_date: row.get(2)?,
             status: row.get(3)?,
             title_snapshot: row.get(4)?,
-            sort_order: row.get(5)?,
+            label_id_snapshot: row.get(5)?,
+            sort_order: row.get(6)?,
+            carried_from_entry_id: row.get(7)?,
         })
     })?;
 
@@ -61,20 +245,118 @@ pub fn list_today_entries(conn: &Connection, today: &str) -> Result<TodayLedgerD
     for row in rows {
         entries.push(row?);
     }
+    Ok(entries)
+}
+
+/// Lists all task day entries for `today` (`YYYY-MM-DD`), running gap-aware carry-forward first.
+pub fn list_today_entries(conn: &mut Connection, today: &str) -> Result<TodayLedgerDto, AppError> {
+    get_ledger_for_date(conn, today, today)
+}
+
+/// Returns the ledger for `target_date` (`<= today`). Runs `ensure_carry_forward` when `target_date == today`.
+pub fn get_ledger_for_date(
+    conn: &mut Connection,
+    target_date: &str,
+    today: &str,
+) -> Result<TodayLedgerDto, AppError> {
+    let target_parsed = parse_local_date(target_date)?;
+    let today_parsed = parse_local_date(today)?;
+
+    if target_parsed > today_parsed {
+        return Err(AppError::validation(
+            "Cannot navigate to a future date beyond Today",
+        ));
+    }
+
+    let target_str = target_parsed.format("%Y-%m-%d").to_string();
+    let today_str = today_parsed.format("%Y-%m-%d").to_string();
+
+    let carry_forward_prompt = if target_parsed == today_parsed {
+        ensure_carry_forward(conn, &today_str)?
+    } else {
+        None
+    };
+
+    let entries = query_entries_for_date(conn, &target_str)?;
 
     Ok(TodayLedgerDto {
-        date: date.to_string(),
+        date: target_str,
+        today: today_str,
+        can_edit: is_editable_date(target_parsed, today_parsed),
         entries,
+        carry_forward_prompt,
     })
 }
 
-/// Atomically creates a `tasks` row and a `task_day_entries` row for `today` (`YYYY-MM-DD`).
+/// Confirms pending carry-forward for `today`, copying uncarried open entries from the most recent prior date.
+pub fn confirm_carry_forward(
+    conn: &mut Connection,
+    today: &str,
+) -> Result<TodayLedgerDto, AppError> {
+    let today_parsed = parse_local_date(today)?;
+    let today_str = today_parsed.format("%Y-%m-%d").to_string();
+
+    if let Some(source_date) = find_most_recent_prior_date(conn, &today_str)? {
+        let tx = conn.transaction()?;
+        copy_open_entries(&tx, &source_date, &today_str)?;
+        tx.execute(
+            "DELETE FROM settings WHERE key = 'carry_forward_dismissed_date' AND value = ?1",
+            [&today_str],
+        )?;
+        tx.commit()?;
+    }
+
+    let entries = query_entries_for_date(conn, &today_str)?;
+    Ok(TodayLedgerDto {
+        date: today_str.clone(),
+        today: today_str,
+        can_edit: true,
+        entries,
+        carry_forward_prompt: None,
+    })
+}
+
+/// Dismisses the carry-forward prompt for `today` without copying open tasks.
+pub fn dismiss_carry_forward(
+    conn: &mut Connection,
+    today: &str,
+) -> Result<TodayLedgerDto, AppError> {
+    let today_parsed = parse_local_date(today)?;
+    let today_str = today_parsed.format("%Y-%m-%d").to_string();
+
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('carry_forward_dismissed_date', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [&today_str],
+    )?;
+
+    let entries = query_entries_for_date(conn, &today_str)?;
+    Ok(TodayLedgerDto {
+        date: today_str.clone(),
+        today: today_str,
+        can_edit: true,
+        entries,
+        carry_forward_prompt: None,
+    })
+}
+
+/// Atomically creates a `tasks` row and a `task_day_entries` row for `target_date` (`Today` or `D - 1`).
 pub fn create_task_for_date(
     conn: &mut Connection,
+    target_date: &str,
     today: &str,
     title: &str,
 ) -> Result<TaskDayEntryDto, AppError> {
-    let date = validate_date(today)?;
+    let target_parsed = parse_local_date(target_date)?;
+    let today_parsed = parse_local_date(today)?;
+
+    if !is_editable_date(target_parsed, today_parsed) {
+        return Err(AppError::validation(
+            "Cannot create task outside Today or yesterday (D - 1)",
+        ));
+    }
+
+    let date_str = target_parsed.format("%Y-%m-%d").to_string();
     let trimmed_title = title.trim();
     if trimmed_title.is_empty() {
         return Err(AppError::validation("Task title must not be empty"));
@@ -88,7 +370,7 @@ pub fn create_task_for_date(
 
     let next_sort_order: i64 = tx.query_row(
         "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM task_day_entries WHERE task_date = ?1",
-        [date],
+        [&date_str],
         |row| row.get(0),
     )?;
 
@@ -102,7 +384,7 @@ pub fn create_task_for_date(
         "INSERT INTO task_day_entries
             (id, task_id, task_date, status, title_snapshot, sort_order, created_at)
          VALUES (?1, ?2, ?3, 'open', ?4, ?5, ?6)",
-        rusqlite::params![entry_id, task_id, date, trimmed_title, next_sort_order, now],
+        rusqlite::params![entry_id, task_id, date_str, trimmed_title, next_sort_order, now],
     )?;
 
     tx.commit()?;
@@ -110,21 +392,23 @@ pub fn create_task_for_date(
     Ok(TaskDayEntryDto {
         id: entry_id,
         task_id,
-        task_date: date.to_string(),
+        task_date: date_str,
         status: "open".to_string(),
         title_snapshot: trimmed_title.to_string(),
+        label_id_snapshot: None,
         sort_order: next_sort_order,
+        carried_from_entry_id: None,
     })
 }
 
-/// Toggles a Today `task_day_entries` row between `'open'` and `'completed'` and updates
-/// `tasks.resolved_at` without touching any historical `< Today` rows (`INV-1`).
+/// Toggles a `task_day_entries` row on `Today` or `D - 1` between `'open'` and `'completed'`
+/// without touching any other date's `task_day_entries` rows (`INV-1`).
 pub fn toggle_task_entry_completion(
     conn: &mut Connection,
     entry_id: &str,
     today: &str,
 ) -> Result<TaskDayEntryDto, AppError> {
-    let date = validate_date(today)?;
+    let today_parsed = parse_local_date(today)?;
     let trimmed_id = entry_id.trim();
     if trimmed_id.is_empty() {
         return Err(AppError::validation("Task entry ID must not be empty"));
@@ -132,9 +416,17 @@ pub fn toggle_task_entry_completion(
 
     let tx = conn.transaction()?;
 
-    let existing: Option<(String, String, String, String, i64)> = tx
+    let existing: Option<(
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        i64,
+        Option<String>,
+    )> = tx
         .query_row(
-            "SELECT task_id, task_date, status, title_snapshot, sort_order
+            "SELECT task_id, task_date, status, title_snapshot, label_id_snapshot, sort_order, carried_from_entry_id
              FROM task_day_entries
              WHERE id = ?1",
             [trimmed_id],
@@ -145,17 +437,28 @@ pub fn toggle_task_entry_completion(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
                 ))
             },
         )
         .optional()?;
 
-    let (task_id, task_date, current_status, title_snapshot, sort_order) = existing
+    let (
+        task_id,
+        task_date,
+        current_status,
+        title_snapshot,
+        label_id_snapshot,
+        sort_order,
+        carried_from_entry_id,
+    ) = existing
         .ok_or_else(|| AppError::validation(format!("Task entry not found: {trimmed_id}")))?;
 
-    if task_date != date {
+    let entry_date = parse_local_date(&task_date)?;
+    if !is_editable_date(entry_date, today_parsed) {
         return Err(AppError::validation(
-            "Cannot modify historical task entry outside Today",
+            "Cannot modify historical task entry older than yesterday (D - 1)",
         ));
     }
 
@@ -169,26 +472,193 @@ pub fn toggle_task_entry_completion(
         "UPDATE task_day_entries
          SET status = ?1, completed_at = ?2
          WHERE id = ?3 AND task_date = ?4",
-        rusqlite::params![new_status, timestamp, trimmed_id, date],
+        rusqlite::params![new_status, timestamp, trimmed_id, task_date],
     )?;
 
-    tx.execute(
-        "UPDATE tasks
-         SET resolved_at = ?1
-         WHERE id = ?2",
-        rusqlite::params![timestamp, task_id],
-    )?;
+    let should_update_resolved_at = if entry_date == today_parsed {
+        true
+    } else {
+        let today_str = today_parsed.format("%Y-%m-%d").to_string();
+        let has_today_entry: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_day_entries WHERE task_id = ?1 AND task_date = ?2)",
+            rusqlite::params![task_id, today_str],
+            |row| row.get(0),
+        )?;
+        !has_today_entry
+    };
+
+    if should_update_resolved_at {
+        tx.execute(
+            "UPDATE tasks
+             SET resolved_at = ?1
+             WHERE id = ?2",
+            rusqlite::params![timestamp, task_id],
+        )?;
+    }
 
     tx.commit()?;
 
     Ok(TaskDayEntryDto {
         id: trimmed_id.to_string(),
         task_id,
-        task_date: task_date,
+        task_date,
         status: new_status.to_string(),
         title_snapshot,
+        label_id_snapshot,
         sort_order,
+        carried_from_entry_id,
     })
+}
+
+/// Updates the `title_snapshot` of a `task_day_entries` row on `Today` or `D - 1`.
+pub fn update_task_entry_title(
+    conn: &mut Connection,
+    entry_id: &str,
+    today: &str,
+    title: &str,
+) -> Result<TaskDayEntryDto, AppError> {
+    let today_parsed = parse_local_date(today)?;
+    let trimmed_id = entry_id.trim();
+    if trimmed_id.is_empty() {
+        return Err(AppError::validation("Task entry ID must not be empty"));
+    }
+
+    let trimmed_title = title.trim();
+    if trimmed_title.is_empty() {
+        return Err(AppError::validation("Task title must not be empty"));
+    }
+
+    let tx = conn.transaction()?;
+
+    let existing: Option<(String, String, String, Option<String>, i64, Option<String>)> = tx
+        .query_row(
+            "SELECT task_id, task_date, status, label_id_snapshot, sort_order, carried_from_entry_id
+             FROM task_day_entries
+             WHERE id = ?1",
+            [trimmed_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    let (task_id, task_date, status, label_id_snapshot, sort_order, carried_from_entry_id) =
+        existing
+            .ok_or_else(|| AppError::validation(format!("Task entry not found: {trimmed_id}")))?;
+
+    let entry_date = parse_local_date(&task_date)?;
+    if !is_editable_date(entry_date, today_parsed) {
+        return Err(AppError::validation(
+            "Cannot edit historical task entry older than yesterday (D - 1)",
+        ));
+    }
+
+    tx.execute(
+        "UPDATE task_day_entries
+         SET title_snapshot = ?1
+         WHERE id = ?2 AND task_date = ?3",
+        rusqlite::params![trimmed_title, trimmed_id, task_date],
+    )?;
+
+    if entry_date == today_parsed {
+        tx.execute(
+            "UPDATE tasks SET title = ?1 WHERE id = ?2",
+            rusqlite::params![trimmed_title, task_id],
+        )?;
+    }
+
+    tx.commit()?;
+
+    Ok(TaskDayEntryDto {
+        id: trimmed_id.to_string(),
+        task_id,
+        task_date,
+        status,
+        title_snapshot: trimmed_title.to_string(),
+        label_id_snapshot,
+        sort_order,
+        carried_from_entry_id,
+    })
+}
+
+/// Returns per-day task counts (`total`, `open`, `completed`) for `[start_date, end_date]`,
+/// accounting for pending auto-carry-forward on `today` when `auto_carry_forward` is enabled.
+pub fn get_calendar_counts(
+    conn: &Connection,
+    start_date: &str,
+    end_date: &str,
+    today: &str,
+) -> Result<Vec<CalendarDayCountDto>, AppError> {
+    let start_parsed = parse_local_date(start_date)?;
+    let end_parsed = parse_local_date(end_date)?;
+    let today_parsed = parse_local_date(today)?;
+
+    if start_parsed > end_parsed {
+        return Err(AppError::validation(
+            "Start date must not be after end date",
+        ));
+    }
+
+    let start_str = start_parsed.format("%Y-%m-%d").to_string();
+    let end_str = end_parsed.format("%Y-%m-%d").to_string();
+    let today_str = today_parsed.format("%Y-%m-%d").to_string();
+
+    let mut stmt = conn.prepare(
+        "SELECT
+             task_date,
+             COUNT(*) AS total,
+             SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_count,
+             SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_count
+         FROM task_day_entries
+         WHERE task_date >= ?1 AND task_date <= ?2
+         GROUP BY task_date
+         ORDER BY task_date ASC",
+    )?;
+
+    let rows = stmt.query_map(rusqlite::params![start_str, end_str], |row| {
+        Ok(CalendarDayCountDto {
+            date: row.get(0)?,
+            total: row.get(1)?,
+            open: row.get(2)?,
+            completed: row.get(3)?,
+        })
+    })?;
+
+    let mut by_date: BTreeMap<String, CalendarDayCountDto> = BTreeMap::new();
+    for row in rows {
+        let item = row?;
+        by_date.insert(item.date.clone(), item);
+    }
+
+    if today_parsed >= start_parsed
+        && today_parsed <= end_parsed
+        && is_auto_carry_forward_enabled(conn)?
+    {
+        if let Some(source_date) = find_most_recent_prior_date(conn, &today_str)? {
+            let pending = count_uncarried_open_entries(conn, &source_date, &today_str)?;
+            if pending > 0 {
+                let entry = by_date
+                    .entry(today_str.clone())
+                    .or_insert_with(|| CalendarDayCountDto {
+                        date: today_str,
+                        total: 0,
+                        open: 0,
+                        completed: 0,
+                    });
+                entry.total += pending;
+                entry.open += pending;
+            }
+        }
+    }
+
+    Ok(by_date.into_values().collect())
 }
 
 #[cfg(test)]
@@ -206,19 +676,31 @@ mod tests {
 
     #[test]
     fn list_today_entries_returns_empty_for_fresh_db() {
-        let (_dir, conn) = setup_db();
-        let ledger = list_today_entries(&conn, "2026-12-03").expect("list today");
+        let (_dir, mut conn) = setup_db();
+        let ledger = list_today_entries(&mut conn, "2026-12-03").expect("list today");
         assert_eq!(ledger.date, "2026-12-03");
+        assert_eq!(ledger.today, "2026-12-03");
+        assert!(ledger.can_edit);
         assert!(ledger.entries.is_empty());
+        assert_eq!(ledger.carry_forward_prompt, None);
+    }
+
+    #[test]
+    fn strict_date_validation_rejects_malformed_dates() {
+        for bad in ["", "2026-13-01", "2026-12-32", "2026-2-3", "not-a-date"] {
+            let err = parse_local_date(bad).expect_err("malformed date must fail");
+            assert_eq!(err.code, "VALIDATION_ERROR");
+        }
+        assert!(parse_local_date("2026-12-03").is_ok());
     }
 
     #[test]
     fn create_task_trims_title_and_persists_atomically() {
         let (_dir, mut conn) = setup_db();
 
-        let first = create_task_for_date(&mut conn, "2026-12-03", "  Write tests  ")
+        let first = create_task_for_date(&mut conn, "2026-12-03", "2026-12-03", "  Write tests  ")
             .expect("create first task");
-        let second = create_task_for_date(&mut conn, "2026-12-03", "Review PR")
+        let second = create_task_for_date(&mut conn, "2026-12-03", "2026-12-03", "Review PR")
             .expect("create second task");
 
         assert_eq!(first.title_snapshot, "Write tests");
@@ -227,7 +709,7 @@ mod tests {
         assert_eq!(first.sort_order, 0);
         assert_eq!(second.sort_order, 1);
 
-        let ledger = list_today_entries(&conn, "2026-12-03").expect("list today");
+        let ledger = list_today_entries(&mut conn, "2026-12-03").expect("list today");
         assert_eq!(ledger.entries, vec![first, second]);
     }
 
@@ -236,7 +718,7 @@ mod tests {
         let (_dir, mut conn) = setup_db();
 
         for bad in ["", "   ", "\t\n"] {
-            let err = create_task_for_date(&mut conn, "2026-12-03", bad)
+            let err = create_task_for_date(&mut conn, "2026-12-03", "2026-12-03", bad)
                 .expect_err("blank title must fail");
             assert_eq!(err.code, "VALIDATION_ERROR");
         }
@@ -252,72 +734,232 @@ mod tests {
     }
 
     #[test]
-    fn toggle_completion_flips_status_and_preserves_historical_rows() {
+    fn d_minus_1_allows_edits_and_toggles_while_older_dates_are_locked() {
         let (_dir, mut conn) = setup_db();
 
-        let yesterday_entry = create_task_for_date(&mut conn, "2026-12-02", "Carry me")
-            .expect("create yesterday task");
+        let old_entry = create_task_for_date(&mut conn, "2026-11-30", "2026-11-30", "Old task")
+            .expect("create old task");
+        let d1_entry = create_task_for_date(&mut conn, "2026-12-02", "2026-12-02", "Yesterday task")
+            .expect("create D-1 task");
 
-        // Simulate a carried-forward Today entry for the same task_id.
-        let today_entry_id = Uuid::new_v4().to_string();
-        conn.execute(
-            "INSERT INTO task_day_entries
-                (id, task_id, task_date, status, title_snapshot, sort_order, carried_from_entry_id, created_at)
-             VALUES (?1, ?2, '2026-12-03', 'open', 'Carry me', 0, ?3, '2026-12-03T09:00:00Z')",
-            rusqlite::params![today_entry_id, yesterday_entry.task_id, yesterday_entry.id],
-        )
-        .expect("insert today carried entry");
+        // Navigating to D-1 (2026-12-02 when today is 2026-12-03) -> editable.
+        let d1_ledger =
+            get_ledger_for_date(&mut conn, "2026-12-02", "2026-12-03").expect("get D-1");
+        assert!(d1_ledger.can_edit);
+        assert_eq!(d1_ledger.entries.len(), 1);
 
-        // Complete on Today.
-        let completed = toggle_task_entry_completion(&mut conn, &today_entry_id, "2026-12-03")
-            .expect("complete today");
-        assert_eq!(completed.status, "completed");
+        let updated_d1 =
+            update_task_entry_title(&mut conn, &d1_entry.id, "2026-12-03", "Updated yesterday")
+                .expect("edit D-1 title");
+        assert_eq!(updated_d1.title_snapshot, "Updated yesterday");
 
-        let resolved_at: Option<String> = conn
+        let toggled_d1 =
+            toggle_task_entry_completion(&mut conn, &d1_entry.id, "2026-12-03")
+                .expect("toggle D-1");
+        assert_eq!(toggled_d1.status, "completed");
+
+        // Navigating to < D-1 (2026-11-30) -> read-only.
+        let old_ledger =
+            get_ledger_for_date(&mut conn, "2026-11-30", "2026-12-03").expect("get < D-1");
+        assert!(!old_ledger.can_edit);
+
+        let err_toggle =
+            toggle_task_entry_completion(&mut conn, &old_entry.id, "2026-12-03")
+                .expect_err("toggle < D-1 must fail");
+        assert_eq!(err_toggle.code, "VALIDATION_ERROR");
+
+        let err_edit =
+            update_task_entry_title(&mut conn, &old_entry.id, "2026-12-03", "Mutated")
+                .expect_err("edit < D-1 must fail");
+        assert_eq!(err_edit.code, "VALIDATION_ERROR");
+
+        let err_create =
+            create_task_for_date(&mut conn, "2026-11-30", "2026-12-03", "Backdated")
+                .expect_err("create < D-1 must fail");
+        assert_eq!(err_create.code, "VALIDATION_ERROR");
+
+        let err_future =
+            get_ledger_for_date(&mut conn, "2026-12-04", "2026-12-03")
+                .expect_err("future date must fail");
+        assert_eq!(err_future.code, "VALIDATION_ERROR");
+
+        // When a D - 1 task already has an entry on Today, toggling D - 1 must preserve tasks.resolved_at.
+        let carried_src =
+            create_task_for_date(&mut conn, "2026-12-02", "2026-12-02", "Carried task")
+                .expect("create carried_src");
+        let today_ledger = list_today_entries(&mut conn, "2026-12-03").expect("carry forward");
+        let today_entry = today_ledger
+            .entries
+            .iter()
+            .find(|e| e.task_id == carried_src.task_id)
+            .expect("carried entry on Today");
+        toggle_task_entry_completion(&mut conn, &today_entry.id, "2026-12-03")
+            .expect("complete Today entry");
+        let resolved_before: Option<String> = conn
             .query_row(
                 "SELECT resolved_at FROM tasks WHERE id = ?1",
-                [&yesterday_entry.task_id],
+                [&carried_src.task_id],
                 |row| row.get(0),
             )
-            .expect("query resolved_at");
-        assert!(resolved_at.is_some());
+            .expect("query resolved_at before");
+        assert!(resolved_before.is_some());
 
-        // Historical row (< Today) must remain untouched.
-        let (hist_status, hist_completed_at): (String, Option<String>) = conn
-            .query_row(
-                "SELECT status, completed_at FROM task_day_entries WHERE id = ?1",
-                [&yesterday_entry.id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .expect("query historical entry");
-        assert_eq!(hist_status, "open");
-        assert_eq!(hist_completed_at, None);
-
-        // Attempting to toggle historical entry directly must fail.
-        let hist_err = toggle_task_entry_completion(&mut conn, &yesterday_entry.id, "2026-12-03")
-            .expect_err("toggling historical entry must fail");
-        assert_eq!(hist_err.code, "VALIDATION_ERROR");
-
-        // Reopen on Today.
-        let reopened = toggle_task_entry_completion(&mut conn, &today_entry_id, "2026-12-03")
-            .expect("reopen today");
-        assert_eq!(reopened.status, "open");
-
-        let resolved_after_reopen: Option<String> = conn
+        // Toggle D - 1 entry (open -> completed, then completed -> open): resolved_at must stay unchanged.
+        toggle_task_entry_completion(&mut conn, &carried_src.id, "2026-12-03")
+            .expect("complete D-1 entry");
+        toggle_task_entry_completion(&mut conn, &carried_src.id, "2026-12-03")
+            .expect("reopen D-1 entry");
+        let resolved_after: Option<String> = conn
             .query_row(
                 "SELECT resolved_at FROM tasks WHERE id = ?1",
-                [&yesterday_entry.task_id],
+                [&carried_src.task_id],
                 |row| row.get(0),
             )
-            .expect("query resolved_at after reopen");
-        assert_eq!(resolved_after_reopen, None);
+            .expect("query resolved_at after");
+        assert_eq!(resolved_after, resolved_before);
     }
 
     #[test]
-    fn toggle_missing_entry_returns_validation_error() {
+    fn gap_aware_carry_forward_is_idempotent_and_never_reopens_completed() {
         let (_dir, mut conn) = setup_db();
-        let err = toggle_task_entry_completion(&mut conn, "nonexistent-id", "2026-12-03")
-            .expect_err("missing entry must fail");
+
+        // Friday 2026-11-27: two open tasks, one completed task.
+        let open1 = create_task_for_date(&mut conn, "2026-11-27", "2026-11-27", "Carry 1")
+            .expect("open 1");
+        let open2 = create_task_for_date(&mut conn, "2026-11-27", "2026-11-27", "Carry 2")
+            .expect("open 2");
+        let done = create_task_for_date(&mut conn, "2026-11-27", "2026-11-27", "Already done")
+            .expect("done");
+        toggle_task_entry_completion(&mut conn, &done.id, "2026-11-27").expect("complete done");
+
+        // Monday 2026-11-30 (3-day gap): auto carry-forward copies only open1 and open2.
+        let mon_ledger = list_today_entries(&mut conn, "2026-11-30").expect("monday ledger");
+        assert_eq!(mon_ledger.entries.len(), 2);
+        assert_eq!(mon_ledger.entries[0].title_snapshot, "Carry 1");
+        assert_eq!(
+            mon_ledger.entries[0].carried_from_entry_id.as_deref(),
+            Some(open1.id.as_str())
+        );
+        assert_eq!(mon_ledger.entries[1].title_snapshot, "Carry 2");
+        assert_eq!(
+            mon_ledger.entries[1].carried_from_entry_id.as_deref(),
+            Some(open2.id.as_str())
+        );
+
+        // Complete Carry 1 on Monday.
+        toggle_task_entry_completion(&mut conn, &mon_ledger.entries[0].id, "2026-11-30")
+            .expect("complete Carry 1 on Monday");
+
+        // Re-running carry-forward on Monday produces 0 duplicates and keeps Carry 1 completed.
+        let mon_again = list_today_entries(&mut conn, "2026-11-30").expect("monday repeat");
+        assert_eq!(mon_again.entries.len(), 2);
+        assert_eq!(mon_again.entries[0].status, "completed");
+        assert_eq!(mon_again.entries[1].status, "open");
+
+        // Rollover to Tuesday 2026-12-01 carries only Carry 2 (open on Monday).
+        let tue_ledger = list_today_entries(&mut conn, "2026-12-01").expect("tuesday ledger");
+        assert_eq!(tue_ledger.entries.len(), 1);
+        assert_eq!(tue_ledger.entries[0].title_snapshot, "Carry 2");
+    }
+
+    #[test]
+    fn auto_carry_forward_false_prompts_and_honors_confirm_and_dismiss() {
+        let (_dir, mut conn) = setup_db();
+
+        crate::services::set_setting(&conn, "auto_carry_forward", "false")
+            .expect("disable auto_carry_forward");
+
+        create_task_for_date(&mut conn, "2026-12-01", "2026-12-01", "Pending task")
+            .expect("create prior task");
+
+        // Opening Today (2026-12-03) prompts without copying.
+        let ledger = list_today_entries(&mut conn, "2026-12-03").expect("list today");
+        assert!(ledger.entries.is_empty());
+        assert_eq!(
+            ledger.carry_forward_prompt,
+            Some(CarryForwardPromptDto {
+                source_date: "2026-12-01".to_string(),
+                pending_count: 1,
+            })
+        );
+
+        // Dismiss -> no prompt on subsequent calls on 2026-12-03.
+        let dismissed = dismiss_carry_forward(&mut conn, "2026-12-03").expect("dismiss");
+        assert!(dismissed.entries.is_empty());
+        assert_eq!(dismissed.carry_forward_prompt, None);
+
+        let after_dismiss = list_today_entries(&mut conn, "2026-12-03").expect("relist today");
+        assert_eq!(after_dismiss.carry_forward_prompt, None);
+        assert!(after_dismiss.entries.is_empty());
+
+        // Next day (2026-12-04) prompts again, and Confirm copies the task.
+        let next_day = list_today_entries(&mut conn, "2026-12-04").expect("next day");
+        assert_eq!(
+            next_day.carry_forward_prompt,
+            Some(CarryForwardPromptDto {
+                source_date: "2026-12-01".to_string(),
+                pending_count: 1,
+            })
+        );
+
+        let confirmed = confirm_carry_forward(&mut conn, "2026-12-04").expect("confirm");
+        assert_eq!(confirmed.carry_forward_prompt, None);
+        assert_eq!(confirmed.entries.len(), 1);
+        assert_eq!(confirmed.entries[0].title_snapshot, "Pending task");
+    }
+
+    #[test]
+    fn calendar_counts_account_for_entries_and_auto_carry_forward() {
+        let (_dir, mut conn) = setup_db();
+
+        let t1 = create_task_for_date(&mut conn, "2026-11-27", "2026-11-27", "Open 1")
+            .expect("t1");
+        let t2 = create_task_for_date(&mut conn, "2026-11-27", "2026-11-27", "Done 1")
+            .expect("t2");
+        toggle_task_entry_completion(&mut conn, &t2.id, "2026-11-27").expect("complete t2");
+        let _ = t1;
+
+        // With auto_carry_forward = true (default), Today 2026-11-30 includes pending rollover.
+        let counts_auto =
+            get_calendar_counts(&conn, "2026-11-27", "2026-11-30", "2026-11-30")
+                .expect("calendar counts auto");
+        assert_eq!(
+            counts_auto,
+            vec![
+                CalendarDayCountDto {
+                    date: "2026-11-27".to_string(),
+                    total: 2,
+                    open: 1,
+                    completed: 1,
+                },
+                CalendarDayCountDto {
+                    date: "2026-11-30".to_string(),
+                    total: 1,
+                    open: 1,
+                    completed: 0,
+                },
+            ]
+        );
+
+        // With auto_carry_forward = false, unconfirmed rollover is not added to 2026-11-30.
+        crate::services::set_setting(&conn, "auto_carry_forward", "false")
+            .expect("disable auto_carry_forward");
+        let counts_manual =
+            get_calendar_counts(&conn, "2026-11-27", "2026-11-30", "2026-11-30")
+                .expect("calendar counts manual");
+        assert_eq!(
+            counts_manual,
+            vec![CalendarDayCountDto {
+                date: "2026-11-27".to_string(),
+                total: 2,
+                open: 1,
+                completed: 1,
+            }]
+        );
+
+        // Invalid range start > end returns VALIDATION_ERROR.
+        let err = get_calendar_counts(&conn, "2026-12-05", "2026-12-01", "2026-12-05")
+            .expect_err("start > end must fail");
         assert_eq!(err.code, "VALIDATION_ERROR");
     }
 }

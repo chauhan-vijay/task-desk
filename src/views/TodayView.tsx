@@ -4,28 +4,76 @@ import type { AppError } from '../services/ipc';
 import { normalizeIpcError } from '../services/ipc';
 import type { TaskDayEntry, TodayLedger } from '../services/ledger';
 import {
+  confirmCarryForward,
   createTaskForToday,
+  dismissCarryForward,
+  getLedgerForDate,
+  listTodayTasks,
   toggleTaskEntryCompletion,
+  updateTaskEntryTitle,
 } from '../services/ledger';
 
 interface TodayViewProps {
   initialLedger: TodayLedger;
 }
 
+function shiftLocalDate(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  const year = dt.getFullYear();
+  const month = String(dt.getMonth() + 1).padStart(2, '0');
+  const day = String(dt.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function TodayView({ initialLedger }: TodayViewProps) {
-  const [entries, setEntries] = useState<TaskDayEntry[]>(initialLedger.entries);
+  const [ledger, setLedger] = useState<TodayLedger>(initialLedger);
   const [title, setTitle] = useState('');
   const [showCompleted, setShowCompleted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [navigating, setNavigating] = useState(false);
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
   const [actionError, setActionError] = useState<AppError | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setLedger(initialLedger);
+  }, [initialLedger]);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
+  const today = ledger.today ?? ledger.date;
+  const yesterday = shiftLocalDate(today, -1);
+  const isToday = ledger.date === today;
+  const isYesterday = ledger.date === yesterday;
+  const canEdit = ledger.canEdit ?? (isToday || isYesterday);
+
+  async function navigateToDate(targetDate: string) {
+    if (navigating || targetDate > today) {
+      return;
+    }
+    setNavigating(true);
+    setActionError(null);
+    setEditingEntryId(null);
+
+    try {
+      const next =
+        targetDate === today
+          ? await listTodayTasks()
+          : await getLedgerForDate(targetDate);
+      setLedger(next);
+    } catch (err) {
+      setActionError(normalizeIpcError(err));
+    } finally {
+      setNavigating(false);
+    }
+  }
+
   async function handleQuickAdd() {
-    if (submitting) {
+    if (submitting || !canEdit) {
       return;
     }
 
@@ -43,8 +91,13 @@ export function TodayView({ initialLedger }: TodayViewProps) {
     setActionError(null);
 
     try {
-      const created = await createTaskForToday(trimmed);
-      setEntries((prev) => [...prev, created]);
+      const created = isToday
+        ? await createTaskForToday(trimmed)
+        : await createTaskForToday(trimmed, ledger.date);
+      setLedger((prev) => ({
+        ...prev,
+        entries: [...prev.entries, created],
+      }));
       setTitle('');
     } catch (err) {
       setActionError(normalizeIpcError(err));
@@ -66,17 +119,88 @@ export function TodayView({ initialLedger }: TodayViewProps) {
   }
 
   async function handleToggleCompletion(entryId: string) {
+    if (!canEdit) {
+      return;
+    }
     setActionError(null);
     try {
       const updated = await toggleTaskEntryCompletion(entryId);
-      setEntries((prev) =>
-        prev.map((entry) => (entry.id === updated.id ? updated : entry)),
-      );
+      setLedger((prev) => ({
+        ...prev,
+        entries: prev.entries.map((entry) =>
+          entry.id === updated.id ? updated : entry,
+        ),
+      }));
     } catch (err) {
       setActionError(normalizeIpcError(err));
     }
   }
 
+  function startEditing(entry: TaskDayEntry) {
+    if (!canEdit) {
+      return;
+    }
+    setEditingEntryId(entry.id);
+    setEditingTitle(entry.titleSnapshot);
+    setActionError(null);
+  }
+
+  async function saveEdit(entryId: string) {
+    if (!canEdit) {
+      return;
+    }
+    const trimmed = editingTitle.trim();
+    if (!trimmed) {
+      setActionError({
+        code: 'VALIDATION_ERROR',
+        message: 'Task title must not be empty.',
+      });
+      return;
+    }
+
+    setActionError(null);
+    try {
+      const updated = await updateTaskEntryTitle(entryId, trimmed);
+      setLedger((prev) => ({
+        ...prev,
+        entries: prev.entries.map((entry) =>
+          entry.id === updated.id ? updated : entry,
+        ),
+      }));
+      setEditingEntryId(null);
+      setEditingTitle('');
+    } catch (err) {
+      setActionError(normalizeIpcError(err));
+    }
+  }
+
+  async function handleConfirmCarryForward() {
+    setNavigating(true);
+    setActionError(null);
+    try {
+      const updated = await confirmCarryForward();
+      setLedger(updated);
+    } catch (err) {
+      setActionError(normalizeIpcError(err));
+    } finally {
+      setNavigating(false);
+    }
+  }
+
+  async function handleDismissCarryForward() {
+    setNavigating(true);
+    setActionError(null);
+    try {
+      const updated = await dismissCarryForward();
+      setLedger(updated);
+    } catch (err) {
+      setActionError(normalizeIpcError(err));
+    } finally {
+      setNavigating(false);
+    }
+  }
+
+  const entries = ledger.entries;
   const completedCount = entries.filter(
     (entry) => entry.status === 'completed',
   ).length;
@@ -84,44 +208,151 @@ export function TodayView({ initialLedger }: TodayViewProps) {
     ? entries
     : entries.filter((entry) => entry.status === 'open');
 
+  const headingLabel = isToday
+    ? 'Today'
+    : isYesterday
+      ? 'Yesterday'
+      : ledger.date;
+
   return (
     <section aria-label="Today ledger" className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">Today</h2>
-          <p className="text-xs font-mono text-slate-500">
-            {initialLedger.date}
-          </p>
+          <h2 className="text-lg font-semibold text-slate-900">
+            {headingLabel}
+          </h2>
+          <p className="text-xs font-mono text-slate-500">{ledger.date}</p>
         </div>
 
-        <button
-          type="button"
-          aria-pressed={showCompleted}
-          onClick={() => setShowCompleted((prev) => !prev)}
-          className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
-        >
-          Show completed{completedCount > 0 ? ` (${completedCount})` : ''}
-        </button>
+        <div className="flex items-center gap-1.5" role="navigation" aria-label="Date navigation">
+          <button
+            type="button"
+            aria-label="Previous day"
+            disabled={navigating}
+            onClick={() => void navigateToDate(shiftLocalDate(ledger.date, -1))}
+            className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+          >
+            &lt;
+          </button>
+
+          <input
+            type="date"
+            aria-label="Select ledger date"
+            value={ledger.date}
+            max={today}
+            disabled={navigating}
+            onChange={(event) => {
+              if (event.target.value) {
+                void navigateToDate(event.target.value);
+              }
+            }}
+            className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-mono text-slate-700 focus:border-slate-500 focus:outline-none"
+          />
+
+          <button
+            type="button"
+            aria-label="Next day"
+            disabled={navigating || isToday}
+            onClick={() => void navigateToDate(shiftLocalDate(ledger.date, 1))}
+            className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+          >
+            &gt;
+          </button>
+
+          <button
+            type="button"
+            disabled={navigating || isToday}
+            onClick={() => void navigateToDate(today)}
+            className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+          >
+            Today
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={showCompleted}
+            onClick={() => setShowCompleted((prev) => !prev)}
+            className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
+          >
+            Show completed{completedCount > 0 ? ` (${completedCount})` : ''}
+          </button>
+        </div>
       </div>
 
-      <div>
-        <input
-          ref={inputRef}
-          type="text"
-          value={title}
-          onChange={(event) => {
-            setTitle(event.target.value);
-            if (actionError) {
-              setActionError(null);
+      {navigating && (
+        <p role="status" className="text-xs text-slate-500">
+          Loading ledger…
+        </p>
+      )}
+
+      {!canEdit && (
+        <div
+          role="note"
+          className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-800"
+        >
+          Read-only historical snapshot. Only Today and yesterday (D - 1) can be edited.
+        </div>
+      )}
+
+      {ledger.carryForwardPrompt && (
+        <div
+          role="region"
+          aria-label="Carry-forward prompt"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900"
+        >
+          <span>
+            {ledger.carryForwardPrompt.pendingCount} open task
+            {ledger.carryForwardPrompt.pendingCount === 1 ? '' : 's'} from{' '}
+            <span className="font-mono">
+              {ledger.carryForwardPrompt.sourceDate}
+            </span>{' '}
+            ready to carry forward.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={navigating}
+              onClick={() => void handleConfirmCarryForward()}
+              className="rounded-md bg-blue-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50"
+            >
+              Confirm
+            </button>
+            <button
+              type="button"
+              disabled={navigating}
+              onClick={() => void handleDismissCarryForward()}
+              className="rounded-md border border-blue-300 bg-white px-2.5 py-1 text-xs font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {canEdit && (
+        <div>
+          <input
+            ref={inputRef}
+            type="text"
+            value={title}
+            onChange={(event) => {
+              setTitle(event.target.value);
+              if (actionError) {
+                setActionError(null);
+              }
+            }}
+            onKeyDown={handleKeyDown}
+            aria-label={isToday ? 'Add a task for Today' : `Add a task for ${ledger.date}`}
+            placeholder={
+              isToday
+                ? 'Add a task for Today… (Enter to add, Esc to clear)'
+                : `Add a task for ${ledger.date}… (Enter to add, Esc to clear)`
             }
-          }}
-          onKeyDown={handleKeyDown}
-          aria-label="Add a task for Today"
-          placeholder="Add a task for Today… (Enter to add, Esc to clear)"
-          autoFocus
-          className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-200"
-        />
-      </div>
+            autoFocus={isToday}
+            className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-200"
+          />
+        </div>
+      )}
 
       {actionError && (
         <div
@@ -136,32 +367,88 @@ export function TodayView({ initialLedger }: TodayViewProps) {
       {visibleEntries.length === 0 ? (
         <p className="rounded-lg border border-dashed border-slate-200 py-6 text-center text-sm text-slate-500">
           {entries.length === 0
-            ? 'No tasks for Today yet. Type above and press Enter.'
-            : 'All tasks for Today are completed.'}
+            ? canEdit
+              ? `No tasks for ${isToday ? 'Today' : ledger.date} yet. Type above and press Enter.`
+              : `No tasks recorded for ${ledger.date}.`
+            : `All tasks for ${isToday ? 'Today' : ledger.date} are completed.`}
         </p>
       ) : (
         <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
           {visibleEntries.map((entry) => {
             const isCompleted = entry.status === 'completed';
+            const isEditing = editingEntryId === entry.id;
             return (
               <li key={entry.id} className="px-3.5 py-2.5">
-                <label className="flex items-center gap-3 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={isCompleted}
-                    onChange={() => void handleToggleCompletion(entry.id)}
-                    className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-500"
-                  />
-                  <span
-                    className={`min-w-0 flex-1 truncate text-sm ${
-                      isCompleted
-                        ? 'text-slate-400 line-through'
-                        : 'text-slate-900'
-                    }`}
-                  >
-                    {entry.titleSnapshot}
-                  </span>
-                </label>
+                {isEditing ? (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      aria-label="Edit task title"
+                      value={editingTitle}
+                      onChange={(event) => setEditingTitle(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          void saveEdit(entry.id);
+                        } else if (event.key === 'Escape') {
+                          event.preventDefault();
+                          setEditingEntryId(null);
+                          setEditingTitle('');
+                        }
+                      }}
+                      autoFocus
+                      className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-sm text-slate-900 focus:border-slate-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void saveEdit(entry.id)}
+                      className="rounded bg-slate-900 px-2 py-1 text-xs font-medium text-white hover:bg-slate-800"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingEntryId(null);
+                        setEditingTitle('');
+                      }}
+                      className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-3">
+                    <label className="flex min-w-0 flex-1 items-center gap-3 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={isCompleted}
+                        disabled={!canEdit}
+                        onChange={() => void handleToggleCompletion(entry.id)}
+                        className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-500 disabled:opacity-50"
+                      />
+                      <span
+                        className={`min-w-0 flex-1 truncate text-sm ${
+                          isCompleted
+                            ? 'text-slate-400 line-through'
+                            : 'text-slate-900'
+                        }`}
+                      >
+                        {entry.titleSnapshot}
+                      </span>
+                    </label>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        aria-label={`Edit ${entry.titleSnapshot}`}
+                        onClick={() => startEditing(entry)}
+                        className="rounded px-2 py-0.5 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                      >
+                        Edit
+                      </button>
+                    )}
+                  </div>
+                )}
               </li>
             );
           })}

@@ -230,4 +230,236 @@ describe('App Today ledger', () => {
       expect(screen.getByText('Open item')).not.toHaveClass('line-through');
     });
   });
+
+  it('navigates dates (<, date input, >, Today), enforces D - 1 editable vs < D - 1 read-only', async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return readyHealth;
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [
+            {
+              id: 'entry-today',
+              taskId: 'task-today',
+              taskDate: '2026-12-03',
+              status: 'open',
+              titleSnapshot: 'Today item',
+              sortOrder: 0,
+            },
+          ],
+          carryForwardPrompt: null,
+        };
+      }
+      if (command === 'get_ledger_for_date') {
+        const { date } = args as { date: string };
+        if (date === '2026-12-02') {
+          return {
+            date: '2026-12-02',
+            today: '2026-12-03',
+            canEdit: true,
+            entries: [
+              {
+                id: 'entry-d1',
+                taskId: 'task-d1',
+                taskDate: '2026-12-02',
+                status: 'open',
+                titleSnapshot: 'Yesterday item',
+                sortOrder: 0,
+              },
+            ],
+            carryForwardPrompt: null,
+          };
+        }
+        if (date === '2026-11-30') {
+          return {
+            date: '2026-11-30',
+            today: '2026-12-03',
+            canEdit: false,
+            entries: [
+              {
+                id: 'entry-old',
+                taskId: 'task-old',
+                taskDate: '2026-11-30',
+                status: 'open',
+                titleSnapshot: 'Old item',
+                sortOrder: 0,
+              },
+            ],
+            carryForwardPrompt: null,
+          };
+        }
+      }
+      if (command === 'update_task_entry_title') {
+        const { entryId, title } = args as { entryId: string; title: string };
+        return {
+          id: entryId,
+          taskId: 'task-d1',
+          taskDate: '2026-12-02',
+          status: 'open',
+          titleSnapshot: title,
+          sortOrder: 0,
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    expect(await screen.findByText('Today item')).toBeInTheDocument();
+
+    // '>' and 'Today' are disabled on Today.
+    const nextBtn = screen.getByRole('button', { name: 'Next day' });
+    const todayBtn = screen.getByRole('button', { name: 'Today' });
+    expect(nextBtn).toBeDisabled();
+    expect(todayBtn).toBeDisabled();
+
+    // Click '<' -> navigates to D - 1 (2026-12-02), which is editable.
+    fireEvent.click(screen.getByRole('button', { name: 'Previous day' }));
+    expect(await screen.findByText('Yesterday item')).toBeInTheDocument();
+    expect(nextBtn).not.toBeDisabled();
+    expect(todayBtn).not.toBeDisabled();
+
+    // Inline title edit on D - 1.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Yesterday item' }));
+    const editInput = screen.getByLabelText('Edit task title');
+    fireEvent.change(editInput, { target: { value: 'Edited yesterday' } });
+    fireEvent.keyDown(editInput, { key: 'Enter' });
+    expect(await screen.findByText('Edited yesterday')).toBeInTheDocument();
+
+    // Select < D - 1 (2026-11-30) via date input -> read-only.
+    const dateInput = screen.getByLabelText('Select ledger date');
+    fireEvent.change(dateInput, { target: { value: '2026-11-30' } });
+    expect(await screen.findByText('Old item')).toBeInTheDocument();
+    expect(screen.getByRole('note')).toHaveTextContent(/Read-only/);
+    expect(screen.getByRole('checkbox')).toBeDisabled();
+    expect(
+      screen.queryByRole('button', { name: 'Edit Old item' }),
+    ).not.toBeInTheDocument();
+
+    // Jump back to Today.
+    fireEvent.click(todayBtn);
+    expect(await screen.findByText('Today item')).toBeInTheDocument();
+  });
+
+  it('renders Confirm/Cancel carry-forward prompt when auto_carry_forward is false', async () => {
+    mockedInvoke.mockImplementation(async (command: string) => {
+      if (command === 'get_app_health') {
+        return readyHealth;
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [],
+          carryForwardPrompt: {
+            sourceDate: '2026-12-01',
+            pendingCount: 2,
+          },
+        };
+      }
+      if (command === 'confirm_carry_forward') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [
+            {
+              id: 'entry-cf-1',
+              taskId: 'task-cf-1',
+              taskDate: '2026-12-03',
+              status: 'open',
+              titleSnapshot: 'Carried task',
+              sortOrder: 0,
+            },
+          ],
+          carryForwardPrompt: null,
+        };
+      }
+      if (command === 'dismiss_carry_forward') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [],
+          carryForwardPrompt: null,
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    const prompt = await screen.findByRole('region', {
+      name: 'Carry-forward prompt',
+    });
+    expect(prompt).toHaveTextContent(/2 open tasks from 2026-12-01/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByText('Carried task')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('region', { name: 'Carry-forward prompt' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('refreshes Today ledger when local date rolls over on visibilitychange', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date(2026, 11, 3, 23, 59, 50));
+
+      let listCalls = 0;
+      mockedInvoke.mockImplementation(async (command: string) => {
+        if (command === 'get_app_health') {
+          return readyHealth;
+        }
+        if (command === 'list_today_tasks') {
+          listCalls += 1;
+          if (listCalls === 1) {
+            return {
+              date: '2026-12-03',
+              today: '2026-12-03',
+              canEdit: true,
+              entries: [],
+              carryForwardPrompt: null,
+            };
+          }
+          return {
+            date: '2026-12-04',
+            today: '2026-12-04',
+            canEdit: true,
+            entries: [
+              {
+                id: 'entry-rolled',
+                taskId: 'task-rolled',
+                taskDate: '2026-12-04',
+                status: 'open',
+                titleSnapshot: 'Rolled over task',
+                sortOrder: 0,
+              },
+            ],
+            carryForwardPrompt: null,
+          };
+        }
+        throw new Error(`Unexpected command: ${command}`);
+      });
+
+      render(<App />);
+      expect(await screen.findByText('2026-12-03')).toBeInTheDocument();
+
+      // Advance past midnight and trigger visibilitychange.
+      vi.setSystemTime(new Date(2026, 11, 4, 0, 0, 5));
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      expect(await screen.findByText('Rolled over task')).toBeInTheDocument();
+      expect(screen.getByText('2026-12-04')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
