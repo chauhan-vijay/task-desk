@@ -83,8 +83,8 @@ describe('App Today ledger', () => {
       if (command === 'create_task_for_today') {
         const { title } = args as { title: string };
         return {
-          id: 'entry-new',
-          taskId: 'task-new',
+          id: `entry-${title}`,
+          taskId: `task-${title}`,
           taskDate: '2026-12-03',
           status: 'open',
           titleSnapshot: title,
@@ -122,6 +122,16 @@ describe('App Today ledger', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
 
     expect(await screen.findByText('Ship Today ledger')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(input.value).toBe('');
+      expect(input).toHaveFocus();
+    });
+
+    // Clicking Enter button also creates task, clears input, and keeps focus.
+    fireEvent.change(input, { target: { value: 'Ship via Enter button' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Enter' }));
+
+    expect(await screen.findByText('Ship via Enter button')).toBeInTheDocument();
     await waitFor(() => {
       expect(input.value).toBe('');
       expect(input).toHaveFocus();
@@ -231,6 +241,70 @@ describe('App Today ledger', () => {
     });
   });
 
+  it('completes a task on single click and opens edit on double click while keeping Edit button', async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return readyHealth;
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          entries: [
+            {
+              id: 'entry-1',
+              taskId: 'task-1',
+              taskDate: '2026-12-03',
+              status: 'open',
+              titleSnapshot: 'Click target task',
+              sortOrder: 0,
+            },
+          ],
+        };
+      }
+      if (command === 'toggle_task_entry_completion') {
+        const { entryId } = args as { entryId: string };
+        return {
+          id: entryId,
+          taskId: 'task-1',
+          taskDate: '2026-12-03',
+          status: 'completed',
+          titleSnapshot: 'Click target task',
+          sortOrder: 0,
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+
+    const taskText = await screen.findByText('Click target task');
+    expect(
+      screen.getByRole('button', { name: 'Edit Click target task' }),
+    ).toBeInTheDocument();
+
+    // Double-click opens edit mode without toggling completion.
+    fireEvent.click(taskText);
+    fireEvent.doubleClick(taskText);
+    expect(
+      await screen.findByLabelText('Edit task title'),
+    ).toHaveValue('Click target task');
+    expect(mockedInvoke).not.toHaveBeenCalledWith(
+      'toggle_task_entry_completion',
+      expect.anything(),
+    );
+
+    // Cancel edit, then single-click completes the task.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByText('Click target task'));
+
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        'toggle_task_entry_completion',
+        { entryId: 'entry-1' },
+      );
+    });
+  });
+
   it('navigates dates (<, date input, >, Today), enforces D - 1 editable vs < D - 1 read-only', async () => {
     mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
       if (command === 'get_app_health') {
@@ -316,11 +390,13 @@ describe('App Today ledger', () => {
     expect(nextBtn).toBeDisabled();
     expect(todayBtn).toBeDisabled();
 
-    // Click '<' -> navigates to D - 1 (2026-12-02), which is editable.
+    // Click '<' -> navigates to D - 1 (2026-12-02), which allows edit/complete but not adding new tasks.
     fireEvent.click(screen.getByRole('button', { name: 'Previous day' }));
     expect(await screen.findByText('Yesterday item')).toBeInTheDocument();
     expect(nextBtn).not.toBeDisabled();
     expect(todayBtn).not.toBeDisabled();
+    expect(screen.queryByLabelText('Add a task for Today')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Add a task for 2026-12-02')).not.toBeInTheDocument();
 
     // Inline title edit on D - 1.
     fireEvent.click(screen.getByRole('button', { name: 'Edit Yesterday item' }));
@@ -521,13 +597,13 @@ describe('App Settings and label hierarchy management', () => {
     fireEvent.keyDown(quickAdd, { key: 'Enter' });
     expect(await screen.findByText('In-session new task')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
 
     expect(await screen.findByRole('heading', { name: 'Labels' })).toBeInTheDocument();
     expect(screen.getByText('No label')).toBeInTheDocument();
     expect(document.body.textContent?.toLowerCase()).not.toContain('tag');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Today' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(screen.getByText('Preserved Today task')).toBeInTheDocument();
     expect(screen.getByText('In-session new task')).toBeInTheDocument();
   });
@@ -619,7 +695,7 @@ describe('App Settings and label hierarchy management', () => {
     render(<App />);
     await screen.findByLabelText('Add a task for Today');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     const nameInput = await screen.findByLabelText('New label name');
 
     // Blank label name is rejected in UI without calling IPC.
@@ -771,7 +847,7 @@ describe('App Settings and label hierarchy management', () => {
     render(<App />);
     await screen.findByLabelText('Add a task for Today');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(
       await screen.findByText('Support', { selector: 'span' }),
     ).toBeInTheDocument();
@@ -956,7 +1032,7 @@ describe('App Settings and label hierarchy management', () => {
     render(<App />);
     await screen.findByLabelText('Add a task for Today');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(
       await screen.findByText('Support', { selector: 'span' }),
     ).toBeInTheDocument();
