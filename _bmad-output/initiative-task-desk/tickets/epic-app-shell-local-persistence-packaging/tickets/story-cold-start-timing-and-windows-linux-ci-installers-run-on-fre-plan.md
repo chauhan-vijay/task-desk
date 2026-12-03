@@ -3,7 +3,7 @@ title: 'Cold-start timing and Windows/Linux CI installers run on fresh profiles'
 type: feature
 ticket: 2
 created: '2026-12-03'
-status: built
+status: done
 baseline_revision: 'b6eae8ec4cd094ac0b8adb0084850f781848c4fa4d40ae922396de466f8abe71'
 route: full
 route_source: auto

@@ -1,0 +1,33 @@
+# Epic 2: Daily Task Ledger, Capture & Carry-Forward
+
+[[entry]]
+id = 1
+type = "story"
+title = "Today ledger, keyboard quick-add, and task completion"
+description = "User lands directly on Today with quick-add focused, captures single-line tasks with Enter, and toggles completion or Show completed against SQLite tasks and task_day_entries."
+verify = "Launch the app, confirm Today opens with quick-add focused, add a task with Enter, clear with Escape, complete/restore via checkbox, and toggle Show completed."
+covers = ["R1", "R2"]
+after = ["1.1"]
+hitl = false
+risk = "medium"
+references = [
+  "epic — _bmad-output/initiative-task-desk/tickets/epic-daily-task-ledger-capture-carry-forward/epic-daily-task-ledger-capture-carry-forward.md",
+  "architecture — _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md (AD-1, AD-2)",
+]
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Date navigation, gap-aware carry-forward, and calendar counts"
+description = "User navigates past and future dates with historical snapshots and D - 1 edit protection, while open tasks carry forward idempotently across gaps and expose daily calendar counts."
+verify = "Automated tests confirm zero duplicate (task_id, task_date) rows, D - 1 vs older-date edit rules, and accurate calendar counts; manual check confirms date navigation and rollover prompt or auto-copy."
+covers = ["R3", "R4", "R5"]
+after = [1]
+hitl = false
+risk = "high"
+references = [
+  "epic — _bmad-output/initiative-task-desk/tickets/epic-daily-task-ledger-capture-carry-forward/epic-daily-task-ledger-capture-carry-forward.md",
+  "architecture — _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md (AD-2, AD-3)",
+]
+refine = true

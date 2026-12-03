@@ -3,7 +3,7 @@ title: 'App launches cold with local SQLite migrations and typed IPC shell'
 type: feature
 ticket: 1
 created: '2026-12-03'
-status: built
+status: done
 baseline_revision: 'e2ec0d53603bba4217bda668a83fe2f500b0e37c10ecf176a3dcaf7e066930d7'
 route: full
 route_source: auto
