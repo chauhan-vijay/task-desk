@@ -6,6 +6,7 @@ sources:
   - _bmad-output/prd-task-desk/prd-task-desk.md
 companions:
   - _bmad-output/prd-task-desk/prd-task-desk.md
+  - _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md
 after: []
 risk: medium
 ---
@@ -36,6 +37,7 @@ One individual captures and reviews daily operational tasks in a fast, local-fir
 - C4 (INV-4): **Single-label constraint** — Each task has zero or one label (virtual **No label** when unset); UI and copy always use "labels," never "tags."
 - C5 (INV-5): **Service-layer DB boundary** — React components must never contain raw SQL; all database reads and writes pass through dedicated service functions.
 - C6 (INV-6): **Label hierarchy integrity** — A label must never become its own parent or descendant (no cycles), and archiving a label must leave historical `task_day_entries` readable.
+- C7 (AD-1, AD-2, AD-4): **Rust-owned SQLite & local calendar keying** — All SQLite connections, migrations, and queries live in Rust (`rusqlite` bundled, WAL mode, per-user AppData) behind typed Tauri IPC wrappers; store `task_date` and `due_date` as local calendar `YYYY-MM-DD` `TEXT`, never UTC timestamps.
 
 ## Done when
 
@@ -52,12 +54,13 @@ One individual captures and reviews daily operational tasks in a fast, local-fir
 ## References
 
 - prd — [_bmad-output/prd-task-desk/prd-task-desk.md](file:///home/vijay/repos/task-desk/_bmad-output/prd-task-desk/prd-task-desk.md), sections Problem and users, OKRs, Scope and non-goals, Invariants, Shared nouns and seams, Journeys, Epic map, Deferred decisions and risks
+- arch-spine — [_bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md](file:///home/vijay/repos/task-desk/_bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md), sections Invariants and decisions (AD-1–AD-5), Consistency conventions, Stack, Contract index, Capability map
 
 ## Notes
 
-- Open question: Past-date editing rule (`OQ-1`) — when viewing a date `< Today`, should editing a task's title or label be blocked, apply only to today/future, or require an explicit override? (Owner: E02; needed by E02 inception.)
-- Open question: Installer code signing (`OQ-2`) — whether Windows NSIS `.exe` and Linux AppImage require code signing or ship unsigned for personal/direct distribution in v1. (Owner: E01; needed by E01 release packaging.)
 - Assumption: OKR-1 through OKR-4 numeric latency thresholds (≤ 2.0 s floor / ≤ 1.0 s target cold-start) and verification criteria accepted via blanket approval; adjust if target hardware differs.
 - Assumption: INV-1 through INV-6 derived directly from the Product Brief's principles and architecture constraints.
 - Assumption: E01 selected as the starting epic because all ledger, label, and view work depends on the Tauri v2 + SQLite foundation.
 - Decision (2026-12-03): Adopted the 5-epic breakdown (`E01`–`E05`) verbatim from the PRD Epic Map.
+- Decision (2026-12-03, AD-3): Resolved `OQ-1` — past-date task closing and edits are permitted only for the last one day (`D - 1` / most recent prior day) and blocked for older dates (`INV-1`); gap-aware carry-forward honors the `auto_carry_forward` setting (prompt vs. auto-copy with loader).
+- Decision (2026-12-03, AD-5): Resolved `OQ-2` — ship unsigned Windows per-user NSIS `.exe` (no admin rights) and Linux AppImage via GitHub Actions CI matrix (`OKR-4`); revisit code signing only if distributing publicly.
