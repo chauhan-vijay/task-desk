@@ -5,11 +5,14 @@ use std::sync::Mutex;
 
 pub const DB_FILE_NAME: &str = "task-desk.db";
 
-const MIGRATIONS: &[(i64, &str, &str)] = &[(
-    1,
-    "0001_init",
-    include_str!("migrations/0001_init.sql"),
-)];
+const MIGRATIONS: &[(i64, &str, &str)] = &[
+    (1, "0001_init", include_str!("migrations/0001_init.sql")),
+    (
+        2,
+        "0002_tasks_ledger",
+        include_str!("migrations/0002_tasks_ledger.sql"),
+    ),
+];
 
 /// Shared SQLite connection state managed by Tauri.
 /// Stores a startup `AppError` instead of panicking so IPC commands can surface
@@ -123,19 +126,21 @@ mod tests {
             .expect("query foreign_keys");
         assert_eq!(foreign_keys, 1);
 
-        let settings_exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("query settings table");
-        assert_eq!(settings_exists, 1);
+        for table in ["settings", "tasks", "task_day_entries"] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("query table existence");
+            assert_eq!(exists, 1, "expected table {table} to exist");
+        }
 
         let migration_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
             .expect("query schema_migrations");
-        assert_eq!(migration_count, 1);
+        assert_eq!(migration_count, MIGRATIONS.len() as i64);
     }
 
     #[test]
@@ -149,7 +154,7 @@ mod tests {
         let migration_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
             .expect("query schema_migrations");
-        assert_eq!(migration_count, 1);
+        assert_eq!(migration_count, MIGRATIONS.len() as i64);
     }
 
     #[test]
@@ -159,8 +164,8 @@ mod tests {
         let mut conn = open_at_path(&db_path).expect("initial open");
 
         let bad_migrations: &[(i64, &str, &str)] = &[(
-            2,
-            "0002_bad",
+            99,
+            "0099_bad",
             "CREATE TABLE temp_partial (id TEXT PRIMARY KEY); INVALID SQL STATEMENT;",
         )];
 
@@ -171,7 +176,7 @@ mod tests {
         let migration_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
             .expect("query schema_migrations");
-        assert_eq!(migration_count, 1);
+        assert_eq!(migration_count, MIGRATIONS.len() as i64);
 
         let partial_exists: i64 = conn
             .query_row(
