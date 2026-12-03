@@ -1,4 +1,5 @@
 import { invokeIpc } from './ipc';
+import type { Label } from './labels';
 
 export type TaskEntryStatus = 'open' | 'completed';
 
@@ -39,6 +40,31 @@ export interface CalendarDayCount {
   total: number;
   open: number;
   completed: number;
+}
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  labelId?: string | null;
+  labelName?: string | null;
+  dueDate?: string | null;
+  sortOrder: number;
+  createdAt: string;
+  resolvedAt?: string | null;
+  isCompleted: boolean;
+}
+
+export type AllTasksFilter = 'incomplete' | 'completed' | 'all';
+
+export interface LabelViewGroup {
+  label: Label;
+  tasks: TaskItem[];
+}
+
+export interface LabelViewData {
+  label: Label;
+  directTasks: TaskItem[];
+  childGroups: LabelViewGroup[];
 }
 
 export function listTodayTasks(): Promise<TodayLedger> {
@@ -132,4 +158,45 @@ export function getCalendarCounts(
     startDate,
     endDate,
   });
+}
+
+export function listUpcomingTasks(): Promise<TaskItem[]> {
+  return invokeIpc<TaskItem[]>('list_upcoming_tasks');
+}
+
+export function listAllTasks(filter: AllTasksFilter): Promise<TaskItem[]> {
+  return invokeIpc<TaskItem[]>('list_all_tasks', { filter });
+}
+
+export function getLabelView(labelId: string): Promise<LabelViewData> {
+  return invokeIpc<LabelViewData>('get_label_view', { labelId });
+}
+
+export function toggleTaskCompletion(taskId: string): Promise<TaskItem> {
+  return invokeIpc<TaskItem>('toggle_task_completion', { taskId });
+}
+
+export function updateTaskTitle(
+  taskId: string,
+  title: string,
+): Promise<TaskItem> {
+  return invokeIpc<TaskItem>('update_task_title', { taskId, title });
+}
+
+export function updateTaskDueDate(
+  taskId: string,
+  dueDate: string | null,
+): Promise<TaskItem> {
+  return invokeIpc<TaskItem>('update_task_due_date', { taskId, dueDate });
+}
+
+export function updateTaskLabel(
+  taskId: string,
+  labelId: string | null,
+): Promise<TaskItem> {
+  return invokeIpc<TaskItem>('update_task_label', { taskId, labelId });
+}
+
+export function deleteTask(taskId: string): Promise<void> {
+  return invokeIpc<void>('delete_task', { taskId });
 }

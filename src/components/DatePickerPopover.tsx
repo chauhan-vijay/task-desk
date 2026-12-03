@@ -58,8 +58,12 @@ export function DatePickerPopover({
   placement = 'down',
 }: DatePickerPopoverProps) {
   const initial = parseYearMonth(value || today);
+  const todayParsed = parseYearMonth(today);
   const [viewYear, setViewYear] = useState(initial.year);
   const [viewMonth, setViewMonth] = useState(initial.month);
+  const isAtMinMonth =
+    viewYear < todayParsed.year ||
+    (viewYear === todayParsed.year && viewMonth <= todayParsed.month);
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -120,9 +124,14 @@ export function DatePickerPopover({
           type="date"
           aria-label={inputAriaLabel}
           value={value}
+          min={today}
           autoFocus
           onChange={(event) => {
-            onChange(event.target.value || null);
+            const next = event.target.value;
+            if (next && next < today) {
+              return;
+            }
+            onChange(next || null);
             onClose();
           }}
           className="min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-mono text-slate-700 focus:border-slate-400 focus:bg-white focus:outline-none"
@@ -178,8 +187,9 @@ export function DatePickerPopover({
         <button
           type="button"
           aria-label="Previous month"
+          disabled={isAtMinMonth}
           onClick={() => shiftMonth(-1)}
-          className="rounded p-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+          className="rounded p-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
         >
           ‹
         </button>
@@ -211,20 +221,27 @@ export function DatePickerPopover({
           }
           const isSelected = cell.ymd === value;
           const isTodayCell = cell.ymd === today;
+          const isPast = cell.ymd < today;
           return (
             <button
               key={cell.ymd}
               type="button"
+              disabled={isPast}
               onClick={() => {
+                if (isPast) {
+                  return;
+                }
                 onChange(cell.ymd);
                 onClose();
               }}
               className={`rounded-md py-1 text-xs transition-colors ${
-                isSelected
-                  ? 'bg-slate-900 font-semibold text-white'
-                  : isTodayCell
-                    ? 'bg-slate-100 font-semibold text-slate-900 ring-1 ring-slate-300 hover:bg-slate-200'
-                    : 'text-slate-700 hover:bg-slate-100'
+                isPast
+                  ? 'cursor-not-allowed text-slate-300'
+                  : isSelected
+                    ? 'bg-slate-900 font-semibold text-white'
+                    : isTodayCell
+                      ? 'bg-slate-100 font-semibold text-slate-900 ring-1 ring-slate-300 hover:bg-slate-200'
+                      : 'text-slate-700 hover:bg-slate-100'
               }`}
             >
               {cell.day}

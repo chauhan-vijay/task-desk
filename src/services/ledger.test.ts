@@ -3,15 +3,23 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   confirmCarryForward,
   createTaskForToday,
+  deleteTask,
   deleteTaskEntry,
   dismissCarryForward,
   getCalendarCounts,
+  getLabelView,
   getLedgerForDate,
+  listAllTasks,
   listTodayTasks,
+  listUpcomingTasks,
+  toggleTaskCompletion,
   toggleTaskEntryCompletion,
+  updateTaskDueDate,
   updateTaskEntryDueDate,
   updateTaskEntryLabel,
   updateTaskEntryTitle,
+  updateTaskLabel,
+  updateTaskTitle,
 } from './ledger';
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -212,6 +220,85 @@ describe('ledger IPC service', () => {
     await deleteTaskEntry('entry-3');
     expect(mockedInvoke).toHaveBeenCalledWith('delete_task_entry', {
       entryId: 'entry-3',
+    });
+  });
+
+  it('calls task-centric view queries and task_id-keyed mutations', async () => {
+    const task = {
+      id: 'task-10',
+      title: 'Prepare sprint demo',
+      labelId: 'lbl-work',
+      labelName: 'Work',
+      dueDate: '2026-12-10',
+      sortOrder: 0,
+      createdAt: '2026-12-03T10:00:00Z',
+      resolvedAt: null,
+      isCompleted: false,
+    };
+
+    mockedInvoke.mockResolvedValueOnce([task]);
+    expect(await listUpcomingTasks()).toEqual([task]);
+    expect(mockedInvoke).toHaveBeenCalledWith('list_upcoming_tasks', undefined);
+
+    mockedInvoke.mockResolvedValueOnce([task]);
+    expect(await listAllTasks('incomplete')).toEqual([task]);
+    expect(mockedInvoke).toHaveBeenCalledWith('list_all_tasks', {
+      filter: 'incomplete',
+    });
+
+    const labelView = {
+      label: {
+        id: 'lbl-work',
+        name: 'Work',
+        parentId: null,
+        sortOrder: 0,
+        createdAt: '2026-12-03T09:00:00Z',
+        archivedAt: null,
+      },
+      directTasks: [task],
+      childGroups: [],
+    };
+    mockedInvoke.mockResolvedValueOnce(labelView);
+    expect(await getLabelView('lbl-work')).toEqual(labelView);
+    expect(mockedInvoke).toHaveBeenCalledWith('get_label_view', {
+      labelId: 'lbl-work',
+    });
+
+    const completed = { ...task, isCompleted: true, resolvedAt: '2026-12-03T11:00:00Z' };
+    mockedInvoke.mockResolvedValueOnce(completed);
+    expect(await toggleTaskCompletion('task-10')).toEqual(completed);
+    expect(mockedInvoke).toHaveBeenCalledWith('toggle_task_completion', {
+      taskId: 'task-10',
+    });
+
+    const renamed = { ...task, title: 'Updated demo' };
+    mockedInvoke.mockResolvedValueOnce(renamed);
+    expect(await updateTaskTitle('task-10', 'Updated demo')).toEqual(renamed);
+    expect(mockedInvoke).toHaveBeenCalledWith('update_task_title', {
+      taskId: 'task-10',
+      title: 'Updated demo',
+    });
+
+    const reDated = { ...task, dueDate: null };
+    mockedInvoke.mockResolvedValueOnce(reDated);
+    expect(await updateTaskDueDate('task-10', null)).toEqual(reDated);
+    expect(mockedInvoke).toHaveBeenCalledWith('update_task_due_date', {
+      taskId: 'task-10',
+      dueDate: null,
+    });
+
+    const reLabeled = { ...task, labelId: null, labelName: null };
+    mockedInvoke.mockResolvedValueOnce(reLabeled);
+    expect(await updateTaskLabel('task-10', null)).toEqual(reLabeled);
+    expect(mockedInvoke).toHaveBeenCalledWith('update_task_label', {
+      taskId: 'task-10',
+      labelId: null,
+    });
+
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await deleteTask('task-10');
+    expect(mockedInvoke).toHaveBeenCalledWith('delete_task', {
+      taskId: 'task-10',
     });
   });
 });

@@ -1,8 +1,8 @@
 use crate::error::AppError;
-use chrono::{Local, NaiveDate};
+use chrono::{Duration, Local, NaiveDate};
 use rusqlite::{Connection, OptionalExtension, Transaction};
-use serde::Serialize;
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -44,6 +44,43 @@ pub struct CalendarDayCountDto {
     pub total: i64,
     pub open: i64,
     pub completed: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskItemDto {
+    pub id: String,
+    pub title: String,
+    pub label_id: Option<String>,
+    pub label_name: Option<String>,
+    pub due_date: Option<String>,
+    pub sort_order: i64,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+    pub is_completed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AllTasksFilter {
+    Incomplete,
+    Completed,
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabelViewGroupDto {
+    pub label: crate::services::labels::LabelDto,
+    pub tasks: Vec<TaskItemDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabelViewDto {
+    pub label: crate::services::labels::LabelDto,
+    pub direct_tasks: Vec<TaskItemDto>,
+    pub child_groups: Vec<LabelViewGroupDto>,
 }
 
 /// Returns the current local calendar date as `YYYY-MM-DD`.
@@ -107,8 +144,10 @@ fn count_uncarried_open_entries(
     conn.query_row(
         "SELECT COUNT(*)
          FROM task_day_entries src
+         JOIN tasks t ON t.id = src.task_id
          WHERE src.task_date = ?1
            AND src.status = 'open'
+           AND t.deleted_at IS NULL
            AND NOT EXISTS (
                SELECT 1 FROM task_day_entries dst
                WHERE dst.task_id = src.task_id AND dst.task_date = ?2
@@ -127,8 +166,10 @@ fn copy_open_entries(
     let mut stmt = tx.prepare(
         "SELECT src.id, src.task_id, src.title_snapshot, src.label_id_snapshot
          FROM task_day_entries src
+         JOIN tasks t ON t.id = src.task_id
          WHERE src.task_date = ?1
            AND src.status = 'open'
+           AND t.deleted_at IS NULL
            AND NOT EXISTS (
                SELECT 1 FROM task_day_entries dst
                WHERE dst.task_id = src.task_id AND dst.task_date = ?2
@@ -298,7 +339,10 @@ pub fn get_ledger_for_date(
         None
     };
 
-    let entries = query_entries_for_date(conn, &target_str)?;
+    let mut entries = query_entries_for_date(conn, &target_str)?;
+    if target_parsed >= today_parsed {
+        entries.retain(|e| e.due_date.as_deref().is_none_or(|d| d <= today_str.as_str()));
+    }
 
     Ok(TodayLedgerDto {
         date: target_str,
@@ -327,7 +371,8 @@ pub fn confirm_carry_forward(
         tx.commit()?;
     }
 
-    let entries = query_entries_for_date(conn, &today_str)?;
+    let mut entries = query_entries_for_date(conn, &today_str)?;
+    entries.retain(|e| e.due_date.as_deref().is_none_or(|d| d <= today_str.as_str()));
     Ok(TodayLedgerDto {
         date: today_str.clone(),
         today: today_str,
@@ -351,7 +396,8 @@ pub fn dismiss_carry_forward(
         [&today_str],
     )?;
 
-    let entries = query_entries_for_date(conn, &today_str)?;
+    let mut entries = query_entries_for_date(conn, &today_str)?;
+    entries.retain(|e| e.due_date.as_deref().is_none_or(|d| d <= today_str.as_str()));
     Ok(TodayLedgerDto {
         date: today_str.clone(),
         today: today_str,
@@ -469,9 +515,19 @@ fn should_propagate_to_task(
     Ok(!has_today_entry)
 }
 
-fn normalize_optional_due_date(due_date: Option<&str>) -> Result<Option<String>, AppError> {
+fn normalize_optional_due_date(
+    due_date: Option<&str>,
+    today: &str,
+) -> Result<Option<String>, AppError> {
+    let today_parsed = parse_local_date(today)?;
     match due_date.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Ok(Some(parse_local_date(raw)?.format("%Y-%m-%d").to_string())),
+        Some(raw) => {
+            let parsed = parse_local_date(raw)?;
+            if parsed < today_parsed {
+                return Err(AppError::validation("Due date cannot be in the past"));
+            }
+            Ok(Some(parsed.format("%Y-%m-%d").to_string()))
+        }
         None => Ok(None),
     }
 }
@@ -514,7 +570,7 @@ pub fn create_task_for_date(
     }
 
     let (resolved_label_id, resolved_label_name) = resolve_optional_active_label(conn, label_id)?;
-    let resolved_due_date = normalize_optional_due_date(due_date)?;
+    let resolved_due_date = normalize_optional_due_date(due_date, today)?;
 
     let task_id = Uuid::new_v4().to_string();
     let entry_id = Uuid::new_v4().to_string();
@@ -679,7 +735,7 @@ pub fn update_task_entry_due_date(
     due_date: Option<&str>,
 ) -> Result<TaskDayEntryDto, AppError> {
     let today_parsed = parse_local_date(today)?;
-    let resolved_due_date = normalize_optional_due_date(due_date)?;
+    let resolved_due_date = normalize_optional_due_date(due_date, today)?;
 
     let tx = conn.transaction()?;
     let (trimmed_id, row) = fetch_editable_entry(&tx, entry_id, today_parsed, "edit")?;
@@ -857,6 +913,364 @@ pub fn get_calendar_counts(
     }
 
     Ok(by_date.into_values().collect())
+}
+
+struct TaskRow {
+    id: String,
+    title: String,
+    label_id: Option<String>,
+    due_date: Option<String>,
+    sort_order: i64,
+    created_at: String,
+    resolved_at: Option<String>,
+}
+
+fn map_task_item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskItemDto> {
+    let resolved_at: Option<String> = row.get(7)?;
+    let is_completed = resolved_at.is_some();
+    Ok(TaskItemDto {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        label_id: row.get(2)?,
+        label_name: row.get(3)?,
+        due_date: row.get(4)?,
+        sort_order: row.get(5)?,
+        created_at: row.get(6)?,
+        resolved_at,
+        is_completed,
+    })
+}
+
+fn fetch_active_task(tx: &Transaction<'_>, task_id: &str) -> Result<TaskRow, AppError> {
+    let trimmed_id = task_id.trim();
+    if trimmed_id.is_empty() {
+        return Err(AppError::validation("Task ID must not be empty"));
+    }
+
+    let row: Option<TaskRow> = tx
+        .query_row(
+            "SELECT id, title, label_id, due_date, sort_order, created_at, resolved_at
+             FROM tasks
+             WHERE id = ?1 AND deleted_at IS NULL",
+            [trimmed_id],
+            |r| {
+                Ok(TaskRow {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    label_id: r.get(2)?,
+                    due_date: r.get(3)?,
+                    sort_order: r.get(4)?,
+                    created_at: r.get(5)?,
+                    resolved_at: r.get(6)?,
+                })
+            },
+        )
+        .optional()?;
+
+    row.ok_or_else(|| AppError::validation(format!("Task '{trimmed_id}' not found")))
+}
+
+fn build_task_item_dto(conn: &Connection, task: TaskRow) -> Result<TaskItemDto, AppError> {
+    let label_name = resolve_label_name_by_id(conn, task.label_id.as_deref())?;
+    let is_completed = task.resolved_at.is_some();
+    Ok(TaskItemDto {
+        id: task.id,
+        title: task.title,
+        label_id: task.label_id,
+        label_name,
+        due_date: task.due_date,
+        sort_order: task.sort_order,
+        created_at: task.created_at,
+        resolved_at: task.resolved_at,
+        is_completed,
+    })
+}
+
+/// Lists open, non-deleted tasks with `due_date` in `[today, today + 30 days]` chronologically.
+pub fn list_upcoming_tasks(conn: &Connection, today: &str) -> Result<Vec<TaskItemDto>, AppError> {
+    let today_parsed = parse_local_date(today)?;
+    let end_parsed = today_parsed + Duration::days(30);
+    let today_str = today_parsed.format("%Y-%m-%d").to_string();
+    let end_str = end_parsed.format("%Y-%m-%d").to_string();
+
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.title, t.label_id, l.name, t.due_date, t.sort_order, t.created_at, t.resolved_at
+         FROM tasks t
+         LEFT JOIN labels l ON l.id = t.label_id
+         WHERE t.deleted_at IS NULL
+           AND t.resolved_at IS NULL
+           AND t.due_date IS NOT NULL
+           AND t.due_date > ?1
+           AND t.due_date <= ?2
+         ORDER BY t.due_date ASC, t.sort_order ASC, t.created_at ASC",
+    )?;
+
+    let rows = stmt.query_map(rusqlite::params![today_str, end_str], map_task_item_row)?;
+    let mut tasks = Vec::new();
+    for row in rows {
+        tasks.push(row?);
+    }
+    Ok(tasks)
+}
+
+/// Lists non-deleted tasks filtered by completion state (`Incomplete`, `Completed`, or `All`).
+pub fn list_all_tasks(
+    conn: &Connection,
+    filter: AllTasksFilter,
+) -> Result<Vec<TaskItemDto>, AppError> {
+    let where_clause = match filter {
+        AllTasksFilter::Incomplete => "t.deleted_at IS NULL AND t.resolved_at IS NULL",
+        AllTasksFilter::Completed => "t.deleted_at IS NULL AND t.resolved_at IS NOT NULL",
+        AllTasksFilter::All => "t.deleted_at IS NULL",
+    };
+
+    let sql = format!(
+        "SELECT t.id, t.title, t.label_id, l.name, t.due_date, t.sort_order, t.created_at, t.resolved_at
+         FROM tasks t
+         LEFT JOIN labels l ON l.id = t.label_id
+         WHERE {where_clause}
+         ORDER BY CASE WHEN t.resolved_at IS NULL THEN 0 ELSE 1 END ASC, t.sort_order ASC, t.created_at ASC"
+    );
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], map_task_item_row)?;
+    let mut tasks = Vec::new();
+    for row in rows {
+        tasks.push(row?);
+    }
+    Ok(tasks)
+}
+
+fn query_tasks_for_label(conn: &Connection, label_id: &str) -> Result<Vec<TaskItemDto>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.title, t.label_id, l.name, t.due_date, t.sort_order, t.created_at, t.resolved_at
+         FROM tasks t
+         LEFT JOIN labels l ON l.id = t.label_id
+         WHERE t.deleted_at IS NULL
+           AND t.label_id = ?1
+         ORDER BY CASE WHEN t.resolved_at IS NULL THEN 0 ELSE 1 END ASC, t.sort_order ASC, t.created_at ASC",
+    )?;
+
+    let rows = stmt.query_map([label_id], map_task_item_row)?;
+    let mut tasks = Vec::new();
+    for row in rows {
+        tasks.push(row?);
+    }
+    Ok(tasks)
+}
+
+/// Returns an active label's direct tasks and non-empty active descendant label groups.
+pub fn get_label_view(conn: &Connection, label_id: &str) -> Result<LabelViewDto, AppError> {
+    let trimmed_id = label_id.trim();
+    if trimmed_id.is_empty() {
+        return Err(AppError::validation("Label ID must not be empty"));
+    }
+
+    let label = crate::services::labels::require_active_label(conn, trimmed_id, "Label")?;
+    let direct_tasks = query_tasks_for_label(conn, &label.id)?;
+
+    let active_labels = crate::services::labels::list_labels(conn)?;
+    let mut children_by_parent: HashMap<String, Vec<crate::services::labels::LabelDto>> =
+        HashMap::new();
+    for item in active_labels {
+        if let Some(pid) = item.parent_id.clone() {
+            children_by_parent.entry(pid).or_default().push(item);
+        }
+    }
+
+    let mut descendants = Vec::new();
+    let mut stack: Vec<crate::services::labels::LabelDto> = children_by_parent
+        .get(&label.id)
+        .cloned()
+        .unwrap_or_default();
+    stack.reverse();
+    while let Some(next) = stack.pop() {
+        let next_id = next.id.clone();
+        descendants.push(next);
+        if let Some(children) = children_by_parent.get(&next_id) {
+            for child in children.iter().rev() {
+                stack.push(child.clone());
+            }
+        }
+    }
+
+    let mut child_groups = Vec::new();
+    for desc in descendants {
+        let tasks = query_tasks_for_label(conn, &desc.id)?;
+        if !tasks.is_empty() {
+            child_groups.push(LabelViewGroupDto { label: desc, tasks });
+        }
+    }
+
+    Ok(LabelViewDto {
+        label,
+        direct_tasks,
+        child_groups,
+    })
+}
+
+/// Toggles a task's completion status by `task_id` and syncs Today's entry without mutating `< Today` snapshots (`INV-1`).
+pub fn toggle_task_completion(
+    conn: &mut Connection,
+    task_id: &str,
+    today: &str,
+) -> Result<TaskItemDto, AppError> {
+    let today_str = parse_local_date(today)?.format("%Y-%m-%d").to_string();
+    let tx = conn.transaction()?;
+    let mut task = fetch_active_task(&tx, task_id)?;
+
+    let (new_resolved_at, entry_status) = if task.resolved_at.is_some() {
+        (None, "open")
+    } else {
+        (Some(Local::now().to_rfc3339()), "completed")
+    };
+
+    tx.execute(
+        "UPDATE tasks SET resolved_at = ?1 WHERE id = ?2",
+        rusqlite::params![new_resolved_at, task.id],
+    )?;
+
+    tx.execute(
+        "UPDATE task_day_entries
+         SET status = ?1, completed_at = ?2
+         WHERE task_id = ?3 AND task_date = ?4",
+        rusqlite::params![entry_status, new_resolved_at, task.id, today_str],
+    )?;
+
+    task.resolved_at = new_resolved_at;
+    let dto = build_task_item_dto(&tx, task)?;
+    tx.commit()?;
+    Ok(dto)
+}
+
+/// Updates a task's title by `task_id` and syncs Today's `title_snapshot` without mutating `< Today` snapshots (`INV-1`).
+pub fn update_task_title(
+    conn: &mut Connection,
+    task_id: &str,
+    today: &str,
+    title: &str,
+) -> Result<TaskItemDto, AppError> {
+    let today_str = parse_local_date(today)?.format("%Y-%m-%d").to_string();
+    let trimmed_title = title.trim();
+    if trimmed_title.is_empty() {
+        return Err(AppError::validation("Task title must not be empty"));
+    }
+
+    let tx = conn.transaction()?;
+    let mut task = fetch_active_task(&tx, task_id)?;
+
+    tx.execute(
+        "UPDATE tasks SET title = ?1 WHERE id = ?2",
+        rusqlite::params![trimmed_title, task.id],
+    )?;
+
+    tx.execute(
+        "UPDATE task_day_entries
+         SET title_snapshot = ?1
+         WHERE task_id = ?2 AND task_date = ?3",
+        rusqlite::params![trimmed_title, task.id, today_str],
+    )?;
+
+    task.title = trimmed_title.to_string();
+    let dto = build_task_item_dto(&tx, task)?;
+    tx.commit()?;
+    Ok(dto)
+}
+
+/// Updates or clears a task's `due_date` (`YYYY-MM-DD`) by `task_id`.
+pub fn update_task_due_date(
+    conn: &mut Connection,
+    task_id: &str,
+    today: &str,
+    due_date: Option<&str>,
+) -> Result<TaskItemDto, AppError> {
+    let _ = parse_local_date(today)?;
+    let resolved_due_date = normalize_optional_due_date(due_date, today)?;
+
+    let tx = conn.transaction()?;
+    let mut task = fetch_active_task(&tx, task_id)?;
+
+    tx.execute(
+        "UPDATE tasks SET due_date = ?1 WHERE id = ?2",
+        rusqlite::params![resolved_due_date, task.id],
+    )?;
+
+    task.due_date = resolved_due_date;
+    let dto = build_task_item_dto(&tx, task)?;
+    tx.commit()?;
+    Ok(dto)
+}
+
+/// Updates or clears a task's `label_id` by `task_id` and syncs Today's `label_id_snapshot` without mutating `< Today` snapshots (`INV-1`).
+pub fn update_task_label(
+    conn: &mut Connection,
+    task_id: &str,
+    today: &str,
+    label_id: Option<&str>,
+) -> Result<TaskItemDto, AppError> {
+    let today_str = parse_local_date(today)?.format("%Y-%m-%d").to_string();
+    let (resolved_label_id, resolved_label_name) = resolve_optional_active_label(conn, label_id)?;
+
+    let tx = conn.transaction()?;
+    let task = fetch_active_task(&tx, task_id)?;
+
+    tx.execute(
+        "UPDATE tasks SET label_id = ?1 WHERE id = ?2",
+        rusqlite::params![resolved_label_id, task.id],
+    )?;
+
+    tx.execute(
+        "UPDATE task_day_entries
+         SET label_id_snapshot = ?1
+         WHERE task_id = ?2 AND task_date = ?3",
+        rusqlite::params![resolved_label_id, task.id, today_str],
+    )?;
+
+    tx.commit()?;
+
+    let is_completed = task.resolved_at.is_some();
+    Ok(TaskItemDto {
+        id: task.id,
+        title: task.title,
+        label_id: resolved_label_id,
+        label_name: resolved_label_name,
+        due_date: task.due_date,
+        sort_order: task.sort_order,
+        created_at: task.created_at,
+        resolved_at: task.resolved_at,
+        is_completed,
+    })
+}
+
+/// Deletes a task by `task_id` while preserving `< Today` historical `task_day_entries` (`INV-1`).
+pub fn delete_task(conn: &mut Connection, task_id: &str, today: &str) -> Result<(), AppError> {
+    let today_str = parse_local_date(today)?.format("%Y-%m-%d").to_string();
+    let tx = conn.transaction()?;
+    let task = fetch_active_task(&tx, task_id)?;
+
+    tx.execute(
+        "DELETE FROM task_day_entries WHERE task_id = ?1 AND task_date >= ?2",
+        rusqlite::params![task.id, today_str],
+    )?;
+
+    let remaining_entries: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM task_day_entries WHERE task_id = ?1",
+        [&task.id],
+        |r| r.get(0),
+    )?;
+
+    if remaining_entries > 0 {
+        let now = Local::now().to_rfc3339();
+        tx.execute(
+            "UPDATE tasks SET deleted_at = ?1 WHERE id = ?2",
+            rusqlite::params![now, task.id],
+        )?;
+    } else {
+        tx.execute("DELETE FROM tasks WHERE id = ?1", [&task.id])?;
+    }
+
+    tx.commit()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1231,7 +1645,24 @@ mod tests {
             crate::services::labels::create_label(&conn, "Old", None).expect("archived");
         crate::services::labels::archive_label(&conn, &archived.id).expect("archive");
 
-        let created = create_task_for_date(
+        let created_today = create_task_for_date(
+            &mut conn,
+            "2026-12-03",
+            "2026-12-03",
+            "Due today task",
+            Some(&work.id),
+            Some("2026-12-03"),
+        )
+        .expect("create with label and today due date");
+
+        assert_eq!(
+            created_today.label_id_snapshot.as_deref(),
+            Some(work.id.as_str())
+        );
+        assert_eq!(created_today.label_name.as_deref(), Some("Work"));
+        assert_eq!(created_today.due_date.as_deref(), Some("2026-12-03"));
+
+        let created_future = create_task_for_date(
             &mut conn,
             "2026-12-03",
             "2026-12-03",
@@ -1239,14 +1670,27 @@ mod tests {
             Some(&work.id),
             Some("2026-12-15"),
         )
-        .expect("create with label and due date");
+        .expect("create with label and future due date");
 
-        assert_eq!(created.label_id_snapshot.as_deref(), Some(work.id.as_str()));
-        assert_eq!(created.label_name.as_deref(), Some("Work"));
-        assert_eq!(created.due_date.as_deref(), Some("2026-12-15"));
+        assert_eq!(created_future.due_date.as_deref(), Some("2026-12-15"));
 
+        // Future-dated tasks are hidden from Today and appear in Upcoming.
         let ledger = list_today_entries(&mut conn, "2026-12-03").expect("list today");
-        assert_eq!(ledger.entries, vec![created]);
+        assert_eq!(ledger.entries, vec![created_today]);
+        let upcoming = list_upcoming_tasks(&conn, "2026-12-03").expect("list upcoming");
+        assert_eq!(upcoming.len(), 1);
+        assert_eq!(upcoming[0].id, created_future.task_id);
+
+        let past_date = create_task_for_date(
+            &mut conn,
+            "2026-12-03",
+            "2026-12-03",
+            "Past date",
+            None,
+            Some("2026-12-02"),
+        )
+        .expect_err("past due date must fail");
+        assert_eq!(past_date.code, "VALIDATION_ERROR");
 
         let bad_date = create_task_for_date(
             &mut conn,
@@ -1294,16 +1738,31 @@ mod tests {
         let today_entry = create_simple(&mut conn, "2026-12-03", "2026-12-03", "Today task")
             .expect("create today");
 
-        // Set and clear due date on Today.
+        // Set future due date on Today -> hides from Today; clearing restores it.
         let with_due =
             update_task_entry_due_date(&mut conn, &today_entry.id, "2026-12-03", Some("2026-12-20"))
                 .expect("set due date");
         assert_eq!(with_due.due_date.as_deref(), Some("2026-12-20"));
+        assert!(!list_today_entries(&mut conn, "2026-12-03")
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.id == today_entry.id));
+
+        let past_err =
+            update_task_entry_due_date(&mut conn, &today_entry.id, "2026-12-03", Some("2026-12-02"))
+                .expect_err("past due date must fail");
+        assert_eq!(past_err.code, "VALIDATION_ERROR");
 
         let cleared_due =
             update_task_entry_due_date(&mut conn, &today_entry.id, "2026-12-03", None)
                 .expect("clear due date");
         assert_eq!(cleared_due.due_date, None);
+        assert!(list_today_entries(&mut conn, "2026-12-03")
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.id == today_entry.id));
 
         // Set and clear label on Today.
         let with_label =
@@ -1412,5 +1871,198 @@ mod tests {
         let err_old = delete_task_entry(&mut conn, &old_entry.id, "2026-12-03")
             .expect_err("< D-1 delete must fail");
         assert_eq!(err_old.code, "VALIDATION_ERROR");
+    }
+
+    #[test]
+    fn upcoming_tasks_enforces_30_day_inclusive_window_and_chronological_order() {
+        let (_dir, mut conn) = setup_db();
+        let today = "2026-12-03";
+
+        let _no_due = create_task_for_date(&mut conn, today, today, "No due", None, None).unwrap();
+        let _overdue = create_task_for_date(
+            &mut conn,
+            "2026-12-02",
+            "2026-12-02",
+            "Overdue",
+            None,
+            Some("2026-12-02"),
+        )
+        .unwrap();
+        let _due_today =
+            create_task_for_date(&mut conn, today, today, "Due today", None, Some("2026-12-03"))
+                .unwrap();
+        let due_tomorrow = create_task_for_date(
+            &mut conn,
+            today,
+            today,
+            "Due tomorrow",
+            None,
+            Some("2026-12-04"),
+        )
+        .unwrap();
+        let due_mid =
+            create_task_for_date(&mut conn, today, today, "Due mid", None, Some("2026-12-15"))
+                .unwrap();
+        let due_30 =
+            create_task_for_date(&mut conn, today, today, "Due +30", None, Some("2027-01-02"))
+                .unwrap();
+        let _due_31 =
+            create_task_for_date(&mut conn, today, today, "Due +31", None, Some("2027-01-03"))
+                .unwrap();
+
+        let completed_future = create_task_for_date(
+            &mut conn,
+            today,
+            today,
+            "Completed future",
+            None,
+            Some("2026-12-05"),
+        )
+        .unwrap();
+        toggle_task_completion(&mut conn, &completed_future.task_id, today).unwrap();
+
+        let upcoming = list_upcoming_tasks(&conn, today).expect("list upcoming");
+        let titles: Vec<&str> = upcoming.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["Due tomorrow", "Due mid", "Due +30"]);
+        assert_eq!(upcoming[0].id, due_tomorrow.task_id);
+        assert_eq!(upcoming[1].id, due_mid.task_id);
+        assert_eq!(upcoming[2].id, due_30.task_id);
+    }
+
+    #[test]
+    fn all_tasks_filters_by_incomplete_completed_and_all() {
+        let (_dir, mut conn) = setup_db();
+        let today = "2026-12-03";
+
+        let open_task = create_simple(&mut conn, today, today, "Open task").unwrap();
+        let done_task = create_simple(&mut conn, today, today, "Done task").unwrap();
+        toggle_task_completion(&mut conn, &done_task.task_id, today).unwrap();
+
+        let incomplete = list_all_tasks(&conn, AllTasksFilter::Incomplete).unwrap();
+        assert_eq!(incomplete.len(), 1);
+        assert_eq!(incomplete[0].id, open_task.task_id);
+        assert!(!incomplete[0].is_completed);
+
+        let completed = list_all_tasks(&conn, AllTasksFilter::Completed).unwrap();
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].id, done_task.task_id);
+        assert!(completed[0].is_completed);
+
+        let all = list_all_tasks(&conn, AllTasksFilter::All).unwrap();
+        assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn label_view_returns_direct_tasks_and_non_empty_active_child_groups() {
+        let (_dir, mut conn) = setup_db();
+        let today = "2026-12-03";
+
+        let work = crate::services::labels::create_label(&conn, "Work", None).unwrap();
+        let client_a =
+            crate::services::labels::create_label(&conn, "ClientA", Some(&work.id)).unwrap();
+        let _empty_child =
+            crate::services::labels::create_label(&conn, "Empty", Some(&work.id)).unwrap();
+        let old = crate::services::labels::create_label(&conn, "Old", None).unwrap();
+        crate::services::labels::archive_label(&conn, &old.id).unwrap();
+
+        let _direct =
+            create_task_for_date(&mut conn, today, today, "Work direct", Some(&work.id), None)
+                .unwrap();
+        let _child_task = create_task_for_date(
+            &mut conn,
+            today,
+            today,
+            "ClientA task",
+            Some(&client_a.id),
+            None,
+        )
+        .unwrap();
+
+        let view = get_label_view(&conn, &work.id).expect("label view");
+        assert_eq!(view.label.id, work.id);
+        assert_eq!(view.direct_tasks.len(), 1);
+        assert_eq!(view.direct_tasks[0].title, "Work direct");
+        assert_eq!(view.child_groups.len(), 1);
+        assert_eq!(view.child_groups[0].label.id, client_a.id);
+        assert_eq!(view.child_groups[0].tasks.len(), 1);
+        assert_eq!(view.child_groups[0].tasks[0].title, "ClientA task");
+
+        let archived_err = get_label_view(&conn, &old.id).expect_err("archived label rejected");
+        assert_eq!(archived_err.code, "VALIDATION_ERROR");
+    }
+
+    #[test]
+    fn task_id_mutations_sync_today_and_preserve_historical_snapshots_inv1() {
+        let (_dir, mut conn) = setup_db();
+        let d_minus_1 = "2026-12-02";
+        let today = "2026-12-03";
+
+        let work = crate::services::labels::create_label(&conn, "Work", None).unwrap();
+        let initial = create_simple(&mut conn, d_minus_1, d_minus_1, "Original title").unwrap();
+        let _today_ledger = list_today_entries(&mut conn, today).unwrap();
+
+        // Update title, due date, label, and completion via task_id.
+        let updated = update_task_title(&mut conn, &initial.task_id, today, "Updated title")
+            .expect("update title");
+        assert_eq!(updated.title, "Updated title");
+
+        let updated = update_task_due_date(&mut conn, &initial.task_id, today, Some("2026-12-03"))
+            .expect("update due date");
+        assert_eq!(updated.due_date.as_deref(), Some("2026-12-03"));
+
+        let updated = update_task_label(&mut conn, &initial.task_id, today, Some(&work.id))
+            .expect("update label");
+        assert_eq!(updated.label_id.as_deref(), Some(work.id.as_str()));
+
+        let updated = toggle_task_completion(&mut conn, &initial.task_id, today)
+            .expect("toggle completion");
+        assert!(updated.is_completed);
+
+        // Today entry reflects updates.
+        let today_entries = query_entries_for_date(&conn, today).unwrap();
+        assert_eq!(today_entries.len(), 1);
+        assert_eq!(today_entries[0].title_snapshot, "Updated title");
+        assert_eq!(today_entries[0].status, "completed");
+        assert_eq!(
+            today_entries[0].label_id_snapshot.as_deref(),
+            Some(work.id.as_str())
+        );
+
+        // D - 1 historical snapshot remains untouched (INV-1).
+        let d_minus_1_entries = query_entries_for_date(&conn, d_minus_1).unwrap();
+        assert_eq!(d_minus_1_entries.len(), 1);
+        assert_eq!(d_minus_1_entries[0].title_snapshot, "Original title");
+        assert_eq!(d_minus_1_entries[0].status, "open");
+        assert_eq!(d_minus_1_entries[0].label_id_snapshot, None);
+
+        // Deleting task soft-deletes tasks.deleted_at and removes Today entry while preserving D - 1.
+        delete_task(&mut conn, &initial.task_id, today).expect("delete task with history");
+        assert!(query_entries_for_date(&conn, today).unwrap().is_empty());
+        assert_eq!(query_entries_for_date(&conn, d_minus_1).unwrap().len(), 1);
+        assert!(list_all_tasks(&conn, AllTasksFilter::All).unwrap().is_empty());
+        // Calling list_today_entries must NOT re-carry the soft-deleted task from its open D - 1 entry.
+        let today_after_delete = list_today_entries(&mut conn, today).expect("list today after delete");
+        assert!(today_after_delete.entries.is_empty());
+
+        // Standalone task with no < Today history is hard-deleted.
+        let standalone = create_simple(&mut conn, today, today, "Standalone").unwrap();
+        delete_task(&mut conn, &standalone.task_id, today).expect("hard delete standalone");
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tasks WHERE id = ?1",
+                [&standalone.task_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+
+        // Validation errors.
+        let missing_err =
+            toggle_task_completion(&mut conn, "missing-id", today).expect_err("missing task");
+        assert_eq!(missing_err.code, "VALIDATION_ERROR");
+
+        let blank_err = update_task_title(&mut conn, &initial.task_id, today, "   ")
+            .expect_err("blank or deleted");
+        assert_eq!(blank_err.code, "VALIDATION_ERROR");
     }
 }

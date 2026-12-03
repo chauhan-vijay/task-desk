@@ -1182,18 +1182,21 @@ describe('App Settings and label hierarchy management', () => {
     });
     fireEvent.click(within(labelMenu).getByRole('menuitem', { name: 'Work' }));
     fireEvent.click(dueTrigger);
+    expect(
+      screen.getByRole('button', { name: '2' }),
+    ).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Choose due date for Today'), {
-      target: { value: '2026-12-15' },
+      target: { value: '2026-12-03' },
     });
     fireEvent.change(titleInput, { target: { value: 'Tax' } });
     fireEvent.keyDown(titleInput, { key: 'Enter' });
 
     expect(await screen.findByText('Tax')).toBeInTheDocument();
-    expect(screen.getByLabelText('Due 2026-12-15')).toBeInTheDocument();
+    expect(screen.getByLabelText('Due 2026-12-03')).toBeInTheDocument();
     expect(mockedInvoke).toHaveBeenCalledWith('create_task_for_today', {
       title: 'Tax',
       labelId: 'lbl-work',
-      dueDate: '2026-12-15',
+      dueDate: '2026-12-03',
     });
     await waitFor(() => {
       expect(titleInput).toHaveFocus();
@@ -1285,25 +1288,22 @@ describe('App Settings and label hierarchy management', () => {
     render(<App />);
     expect(await screen.findByText('File taxes')).toBeInTheDocument();
 
-    // Open context menu -> set due date.
+    // Inline due date picker -> set due date to Today.
     fireEvent.click(
-      screen.getByRole('button', { name: 'Task actions for File taxes' }),
+      screen.getByRole('button', { name: 'Quick due date for File taxes' }),
     );
     fireEvent.change(
-      screen.getByLabelText('Set due date for File taxes'),
-      { target: { value: '2026-12-20' } },
+      screen.getByLabelText('Inline due date for File taxes'),
+      { target: { value: '2026-12-03' } },
     );
-    expect(await screen.findByLabelText('Due 2026-12-20')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Due 2026-12-03')).toBeInTheDocument();
 
-    // Open context menu -> assign label Work.
+    // Inline label dropdown -> assign label Work.
     fireEvent.click(
-      screen.getByRole('button', { name: 'Task actions for File taxes' }),
-    );
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Set label for File taxes' }),
+      screen.getByRole('button', { name: 'Change label for File taxes' }),
     );
     const rowLabelMenu = screen.getByRole('menu', {
-      name: 'Set label for File taxes options',
+      name: 'Change label for File taxes options',
     });
     fireEvent.click(
       within(rowLabelMenu).getByRole('menuitem', { name: 'Work' }),
@@ -1312,16 +1312,22 @@ describe('App Settings and label hierarchy management', () => {
       await screen.findByRole('heading', { name: 'Work' }),
     ).toBeInTheDocument();
 
-    // Open context menu -> delete entry.
+    // Delete with confirmation (cancel first, then confirm).
+    fireEvent.click(screen.getByRole('button', { name: 'Delete File taxes' }));
     fireEvent.click(
-      screen.getByRole('button', { name: 'Task actions for File taxes' }),
+      screen.getByRole('button', { name: 'Cancel delete File taxes' }),
     );
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    expect(screen.getByText('File taxes')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete File taxes' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Confirm delete File taxes' }),
+    );
     await waitFor(() => {
       expect(screen.queryByText('File taxes')).not.toBeInTheDocument();
     });
 
-    // Navigate to < D - 1 -> context menu button is disabled.
+    // Navigate to < D - 1 -> delete button is disabled.
     fireEvent.change(screen.getByLabelText('Choose ledger date'), {
       target: { value: '2026-11-30' },
     });
@@ -1330,7 +1336,7 @@ describe('App Settings and label hierarchy management', () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole('button', {
-        name: 'Task actions for Locked historical task',
+        name: 'Delete Locked historical task',
       }),
     ).toBeDisabled();
   });
@@ -1446,11 +1452,11 @@ describe('App Settings and label hierarchy management', () => {
     fireEvent.change(titleInput, { target: { value: 'From date' } });
     fireEvent.click(dueTrigger);
     fireEvent.change(screen.getByLabelText('Choose due date for Today'), {
-      target: { value: '2026-12-22' },
+      target: { value: '2026-12-03' },
     });
     fireEvent.keyDown(dueTrigger, { key: 'Enter' });
     expect(await screen.findByText('From date')).toBeInTheDocument();
-    expect(screen.getByLabelText('Due 2026-12-22')).toBeInTheDocument();
+    expect(screen.getByLabelText('Due 2026-12-03')).toBeInTheDocument();
   });
 
   it('displays nested label paths (Support Ticket -> Gateway), allows opening label editor from dropdown, and edits due date inline', async () => {
@@ -1570,9 +1576,9 @@ describe('App Settings and label hierarchy management', () => {
     );
     fireEvent.change(
       screen.getByLabelText('Inline due date for Fix TLS timeout'),
-      { target: { value: '2026-12-24' } },
+      { target: { value: '2026-12-03' } },
     );
-    expect(await screen.findByLabelText('Due 2026-12-24')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Due 2026-12-03')).toBeInTheDocument();
 
     // Inline Edit allows updating title AND due date together.
     fireEvent.click(
@@ -1582,12 +1588,12 @@ describe('App Settings and label hierarchy management', () => {
       target: { value: 'Fix TLS handshake' },
     });
     fireEvent.change(screen.getByLabelText('Edit task due date'), {
-      target: { value: '2026-12-28' },
+      target: { value: '2026-12-03' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(await screen.findByText('Fix TLS handshake')).toBeInTheDocument();
-    expect(screen.getByLabelText('Due 2026-12-28')).toBeInTheDocument();
+    expect(screen.getByLabelText('Due 2026-12-03')).toBeInTheDocument();
 
     // Clicking the inline label pill on the task row opens LabelDropdown and changes the label directly.
     fireEvent.click(
@@ -1614,5 +1620,341 @@ describe('App Settings and label hierarchy management', () => {
     expect(
       await screen.findByRole('heading', { name: 'Labels' }),
     ).toBeInTheDocument();
+  });
+});
+
+describe('App navigation, Upcoming, All Tasks, and Label views', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+  });
+
+  it('navigates across Today, Upcoming, All Tasks, Label view, and Settings while preserving Today input', async () => {
+    const activeLabels = [
+      {
+        id: 'lbl-work',
+        name: 'Work',
+        parentId: null,
+        sortOrder: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        archivedAt: null,
+      },
+      {
+        id: 'lbl-client-a',
+        name: 'ClientA',
+        parentId: 'lbl-work',
+        sortOrder: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        archivedAt: null,
+      },
+      {
+        id: 'lbl-empty',
+        name: 'Empty',
+        parentId: 'lbl-work',
+        sortOrder: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        archivedAt: null,
+      },
+    ];
+
+    const tasksStore = [
+      {
+        id: 'task-today',
+        title: 'Submit expense report',
+        labelId: 'lbl-work',
+        labelName: 'Work',
+        dueDate: '2026-12-03',
+        sortOrder: 0,
+        createdAt: '2026-12-03T08:00:00Z',
+        resolvedAt: null,
+        isCompleted: false,
+      },
+      {
+        id: 'task-upcoming',
+        title: 'ClientA quarterly review',
+        labelId: 'lbl-client-a',
+        labelName: 'ClientA',
+        dueDate: '2026-12-12',
+        sortOrder: 1,
+        createdAt: '2026-12-03T09:00:00Z',
+        resolvedAt: null,
+        isCompleted: false,
+      },
+      {
+        id: 'task-done',
+        title: 'Archived sprint retro',
+        labelId: null,
+        labelName: null,
+        dueDate: '2026-12-03',
+        sortOrder: 2,
+        createdAt: '2026-12-02T09:00:00Z',
+        resolvedAt: '2026-12-03T10:00:00Z',
+        isCompleted: true,
+      },
+    ];
+
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return { ...readyHealth, schemaVersion: 4 };
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [],
+          carryForwardPrompt: null,
+        };
+      }
+      if (command === 'list_labels') {
+        return activeLabels;
+      }
+      if (command === 'list_archived_labels') {
+        return [
+          {
+            id: 'lbl-old',
+            name: 'Old',
+            parentId: null,
+            sortOrder: 0,
+            createdAt: '2026-11-01T00:00:00Z',
+            archivedAt: '2026-12-01T00:00:00Z',
+          },
+        ];
+      }
+      if (command === 'list_upcoming_tasks') {
+        return tasksStore.filter(
+          (t) => !t.isCompleted && t.dueDate && t.dueDate > '2026-12-03',
+        );
+      }
+      if (command === 'list_all_tasks') {
+        const { filter } = args as { filter: 'incomplete' | 'completed' | 'all' };
+        if (filter === 'incomplete') {
+          return tasksStore.filter((t) => !t.isCompleted);
+        }
+        if (filter === 'completed') {
+          return tasksStore.filter((t) => t.isCompleted);
+        }
+        return [...tasksStore];
+      }
+      if (command === 'get_label_view') {
+        const { labelId } = args as { labelId: string };
+        expect(labelId).toBe('lbl-work');
+        return {
+          label: activeLabels[0],
+          directTasks: [tasksStore[0]],
+          childGroups: [
+            {
+              label: activeLabels[1],
+              tasks: [tasksStore[1]],
+            },
+          ],
+        };
+      }
+      if (command === 'toggle_task_completion') {
+        const { taskId } = args as { taskId: string };
+        const target = tasksStore.find((t) => t.id === taskId)!;
+        target.isCompleted = !target.isCompleted;
+        target.resolvedAt = target.isCompleted ? '2026-12-03T12:00:00Z' : null;
+        return { ...target };
+      }
+      if (command === 'delete_task') {
+        const { taskId } = args as { taskId: string };
+        const idx = tasksStore.findIndex((t) => t.id === taskId);
+        if (idx >= 0) {
+          tasksStore.splice(idx, 1);
+        }
+        return undefined;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+
+    // Startup focuses Today quick-add; type a draft to verify preservation across navigation.
+    const quickAdd = (await screen.findByLabelText(
+      'Add a task for Today',
+    )) as HTMLInputElement;
+    fireEvent.change(quickAdd, { target: { value: 'Unsaved Today draft' } });
+
+    // Switch to Upcoming view.
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Upcoming' }));
+
+    const upcomingSection = await screen.findByLabelText('Upcoming tasks');
+    expect(
+      within(upcomingSection).queryByText('Submit expense report'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(upcomingSection).getByText('ClientA quarterly review'),
+    ).toBeInTheDocument();
+    expect(
+      within(upcomingSection).queryByText('Archived sprint retro'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(upcomingSection).getByLabelText('Due 2026-12-12'),
+    ).toBeInTheDocument();
+    expect(
+      within(upcomingSection).getByRole('button', {
+        name: 'Change label for ClientA quarterly review',
+      }),
+    ).toBeInTheDocument();
+
+    // Switch to All Tasks and test Incomplete / Completed / All filters + context menu delete.
+    fireEvent.click(within(nav).getByRole('button', { name: 'All Tasks' }));
+    const allTasksSection = await screen.findByLabelText('All tasks');
+    expect(
+      within(allTasksSection).getByText('Submit expense report'),
+    ).toBeInTheDocument();
+    expect(
+      within(allTasksSection).queryByText('Archived sprint retro'),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      within(allTasksSection).getByRole('button', { name: 'Completed' }),
+    );
+    expect(
+      await within(allTasksSection).findByText('Archived sprint retro'),
+    ).toBeInTheDocument();
+    expect(
+      within(allTasksSection).queryByText('Submit expense report'),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(within(allTasksSection).getByRole('button', { name: 'All' }));
+    expect(
+      await within(allTasksSection).findByText('Submit expense report'),
+    ).toBeInTheDocument();
+    expect(
+      within(allTasksSection).getByText('Archived sprint retro'),
+    ).toBeInTheDocument();
+
+    // Delete 'Archived sprint retro' with confirmation in All Tasks.
+    fireEvent.click(
+      within(allTasksSection).getByRole('button', {
+        name: 'Delete Archived sprint retro',
+      }),
+    );
+    fireEvent.click(
+      within(allTasksSection).getByRole('button', {
+        name: 'Confirm delete Archived sprint retro',
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        within(allTasksSection).queryByText('Archived sprint retro'),
+      ).not.toBeInTheDocument();
+    });
+
+    // Open Labels nav menu: active labels appear, archived 'Old' is excluded.
+    fireEvent.click(within(nav).getByRole('button', { name: 'Labels' }));
+    const labelNavMenu = await screen.findByRole('menu', {
+      name: 'Active labels',
+    });
+    expect(
+      within(labelNavMenu).getByRole('menuitem', { name: 'Work' }),
+    ).toBeInTheDocument();
+    expect(
+      within(labelNavMenu).getByRole('menuitem', { name: 'ClientA' }),
+    ).toBeInTheDocument();
+    expect(
+      within(labelNavMenu).queryByRole('menuitem', { name: 'Old' }),
+    ).not.toBeInTheDocument();
+
+    // Select Work -> Label view renders direct tasks separately from non-empty child groups, hiding Empty.
+    fireEvent.click(
+      within(labelNavMenu).getByRole('menuitem', { name: 'Work' }),
+    );
+    const labelSection = await screen.findByLabelText('Label view');
+    const directSection = within(labelSection).getByLabelText(
+      'Direct tasks for Work',
+    );
+    expect(
+      within(directSection).getByText('Submit expense report'),
+    ).toBeInTheDocument();
+
+    const childGroup = within(labelSection).getByLabelText(
+      'Label group: ClientA',
+    );
+    expect(
+      within(childGroup).getByText('ClientA quarterly review'),
+    ).toBeInTheDocument();
+    expect(
+      within(labelSection).queryByLabelText('Label group: Empty'),
+    ).not.toBeInTheDocument();
+
+    // Toggle completion in Label view.
+    fireEvent.click(
+      within(directSection).getByRole('checkbox', {
+        name: 'Complete Submit expense report',
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        within(directSection).getByRole('checkbox', {
+          name: 'Mark Submit expense report open',
+        }),
+      ).toBeChecked();
+    });
+
+    // Return to Today: unsaved quick-add draft is preserved.
+    fireEvent.click(within(nav).getByRole('button', { name: 'Today view' }));
+    expect(
+      (screen.getByLabelText('Add a task for Today') as HTMLInputElement).value,
+    ).toBe('Unsaved Today draft');
+  });
+
+  it('hides a Today task (including No label) once a future due date is selected', async () => {
+    let entry = {
+      id: 'e-nolabel',
+      taskId: 't-nolabel',
+      taskDate: '2026-12-03',
+      status: 'open' as const,
+      titleSnapshot: 'Unlabeled Today task',
+      labelIdSnapshot: null,
+      labelName: null,
+      dueDate: null as string | null,
+      sortOrder: 0,
+    };
+
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return { ...readyHealth, schemaVersion: 4 };
+      }
+      if (command === 'list_labels') {
+        return [];
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: entry.dueDate && entry.dueDate > '2026-12-03' ? [] : [entry],
+          carryForwardPrompt: null,
+        };
+      }
+      if (command === 'update_task_entry_due_date') {
+        const { dueDate } = args as { entryId: string; dueDate: string | null };
+        entry = { ...entry, dueDate };
+        return entry;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    expect(await screen.findByText('Unlabeled Today task')).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Quick due date for Unlabeled Today task',
+      }),
+    );
+    fireEvent.change(
+      screen.getByLabelText('Inline due date for Unlabeled Today task'),
+      { target: { value: '2026-12-10' } },
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Unlabeled Today task'),
+      ).not.toBeInTheDocument();
+    });
   });
 });

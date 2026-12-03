@@ -17,6 +17,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0003_labels",
         include_str!("migrations/0003_labels.sql"),
     ),
+    (
+        4,
+        "0004_tasks_views_indexes",
+        include_str!("migrations/0004_tasks_views_indexes.sql"),
+    ),
 ];
 
 /// Shared SQLite connection state managed by Tauri.
