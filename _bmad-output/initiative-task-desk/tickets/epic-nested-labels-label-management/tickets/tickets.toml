@@ -1,0 +1,33 @@
+# Epic 3: Nested Labels & Label Management
+
+[[entry]]
+id = 1
+type = "story"
+title = "Settings route and cycle-safe label hierarchy CRUD"
+description = "User opens the Settings view and creates, renames, and nests labels (optimized for two levels, deeper nesting allowed) backed by SQLite labels persistence and cycle-safe Rust IPC."
+verify = "Automated Rust/IPC tests confirm cycle prevention and label CRUD; manual check confirms creating, renaming, and nesting labels in Settings across app restarts."
+covers = ["R1", "R3"]
+after = ["1.1", "2.1"]
+hitl = false
+risk = "low"
+references = [
+  "epic — _bmad-output/initiative-task-desk/tickets/epic-nested-labels-label-management/epic-nested-labels-label-management.md",
+  "architecture — _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md (AD-1)",
+]
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Label archival, restoration, and historical snapshot readability"
+description = "User archives and restores labels in Settings, excluding archived labels from active trees while keeping historical task_day_entries label snapshots readable on past dates."
+verify = "Automated tests confirm archiving and restoring labels preserves historical label_id_snapshot readability on past dates; manual check confirms archive and restore behavior in Settings."
+covers = ["R2", "R3"]
+after = [1, "2.2"]
+hitl = false
+risk = "low"
+references = [
+  "epic — _bmad-output/initiative-task-desk/tickets/epic-nested-labels-label-management/epic-nested-labels-label-management.md",
+  "architecture — _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md (AD-1)",
+]
+refine = true
