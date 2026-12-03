@@ -60,3 +60,4 @@ One individual captures and reviews daily operational tasks in a fast, local-fir
 - Assumption: OKR-1 through OKR-4 numeric latency thresholds (≤ 2.0 s floor / ≤ 1.0 s target cold-start) and verification criteria accepted via blanket approval; adjust if target hardware differs.
 - Assumption: INV-1 through INV-6 derived directly from the Product Brief's principles and architecture constraints.
 - Assumption: E01 selected as the starting epic because all ledger, label, and view work depends on the Tauri v2 + SQLite foundation.
+- Decision (2026-12-03): Adopted the 5-epic breakdown (`E01`–`E05`) verbatim from the PRD Epic Map.

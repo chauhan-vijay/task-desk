@@ -1,0 +1,39 @@
+[[epic]]
+id = 1
+slug = "epic-app-shell-local-persistence-packaging"
+title = "App Shell, Local Persistence & Packaging"
+description = "App launches cold on Windows and Linux without admin rights, initializes SQLite in app-data, and passes schema migrations."
+covers = ["R1"]
+after = []
+
+[[epic]]
+id = 2
+slug = "epic-daily-task-ledger-capture-carry-forward"
+title = "Daily Task Ledger, Capture & Carry-Forward"
+description = "User captures tasks with Enter, navigates any date, and sees unresolved tasks carry forward once per day without altering historical records."
+covers = ["R2"]
+after = [{ epic = 1, needs = "SQLite + migrations + service layer" }]
+
+[[epic]]
+id = 3
+slug = "epic-nested-labels-label-management"
+title = "Nested Labels & Label Management"
+description = "User manages a nested label tree in Settings without cycles, and archived labels remain readable in past ledger entries."
+covers = ["R3"]
+after = [{ epic = 1, needs = "DB/services" }, { epic = 2, needs = "task/entry association" }]
+
+[[epic]]
+id = 4
+slug = "epic-views-due-dates-drag-and-drop"
+title = "Views, Due Dates & Drag-and-Drop"
+description = "User navigates all four task views, manages due dates and single-line edits, and persists drag-and-drop ordering."
+covers = ["R4"]
+after = [{ epic = 2, needs = "ledger" }, { epic = 3, needs = "labels" }]
+
+[[epic]]
+id = 5
+slug = "epic-appearance-settings-polish"
+title = "Appearance Settings & Polish"
+description = "Theme preferences persist across restarts and all v1 acceptance criteria pass automated and manual verification."
+covers = ["R5"]
+after = [{ epic = 1, needs = "app shell & DB" }, { epic = 2, needs = "ledger" }, { epic = 3, needs = "labels" }, { epic = 4, needs = "views & interactions" }]
