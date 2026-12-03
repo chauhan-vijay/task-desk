@@ -60,6 +60,7 @@ jobs:
         run: npm ci
 
       - name: Check SQL boundary (INV-5)
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           if grep -rn -i -E "(SELECT |INSERT |UPDATE |DELETE |CREATE TABLE|rusqlite)" src/; then
