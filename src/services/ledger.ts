@@ -9,6 +9,7 @@ export interface TaskDayEntry {
   status: TaskEntryStatus;
   titleSnapshot: string;
   labelIdSnapshot?: string | null;
+  labelName?: string | null;
   sortOrder: number;
   carriedFromEntryId?: string | null;
 }

@@ -14,6 +14,7 @@ pub struct TaskDayEntryDto {
     pub status: String,
     pub title_snapshot: String,
     pub label_id_snapshot: Option<String>,
+    pub label_name: Option<String>,
     pub sort_order: i64,
     pub carried_from_entry_id: Option<String>,
 }
@@ -220,12 +221,28 @@ pub fn ensure_carry_forward(
     }))
 }
 
+fn resolve_label_name_by_id(
+    conn: &Connection,
+    label_id: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    let Some(id) = label_id else {
+        return Ok(None);
+    };
+    conn.query_row("SELECT name FROM labels WHERE id = ?1", [id], |row| {
+        row.get(0)
+    })
+    .optional()
+    .map_err(Into::into)
+}
+
 fn query_entries_for_date(conn: &Connection, date: &str) -> Result<Vec<TaskDayEntryDto>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT id, task_id, task_date, status, title_snapshot, label_id_snapshot, sort_order, carried_from_entry_id
-         FROM task_day_entries
-         WHERE task_date = ?1
-         ORDER BY sort_order ASC, created_at ASC",
+        "SELECT e.id, e.task_id, e.task_date, e.status, e.title_snapshot,
+                e.label_id_snapshot, l.name, e.sort_order, e.carried_from_entry_id
+         FROM task_day_entries e
+         LEFT JOIN labels l ON l.id = e.label_id_snapshot
+         WHERE e.task_date = ?1
+         ORDER BY e.sort_order ASC, e.created_at ASC",
     )?;
 
     let rows = stmt.query_map([date], |row| {
@@ -236,8 +253,9 @@ fn query_entries_for_date(conn: &Connection, date: &str) -> Result<Vec<TaskDayEn
             status: row.get(3)?,
             title_snapshot: row.get(4)?,
             label_id_snapshot: row.get(5)?,
-            sort_order: row.get(6)?,
-            carried_from_entry_id: row.get(7)?,
+            label_name: row.get(6)?,
+            sort_order: row.get(7)?,
+            carried_from_entry_id: row.get(8)?,
         })
     })?;
 
@@ -396,6 +414,7 @@ pub fn create_task_for_date(
         status: "open".to_string(),
         title_snapshot: trimmed_title.to_string(),
         label_id_snapshot: None,
+        label_name: None,
         sort_order: next_sort_order,
         carried_from_entry_id: None,
     })
@@ -496,6 +515,8 @@ pub fn toggle_task_entry_completion(
         )?;
     }
 
+    let label_name = resolve_label_name_by_id(&tx, label_id_snapshot.as_deref())?;
+
     tx.commit()?;
 
     Ok(TaskDayEntryDto {
@@ -505,6 +526,7 @@ pub fn toggle_task_entry_completion(
         status: new_status.to_string(),
         title_snapshot,
         label_id_snapshot,
+        label_name,
         sort_order,
         carried_from_entry_id,
     })
@@ -574,6 +596,8 @@ pub fn update_task_entry_title(
         )?;
     }
 
+    let label_name = resolve_label_name_by_id(&tx, label_id_snapshot.as_deref())?;
+
     tx.commit()?;
 
     Ok(TaskDayEntryDto {
@@ -583,6 +607,7 @@ pub fn update_task_entry_title(
         status,
         title_snapshot: trimmed_title.to_string(),
         label_id_snapshot,
+        label_name,
         sort_order,
         carried_from_entry_id,
     })
@@ -961,5 +986,57 @@ mod tests {
         let err = get_calendar_counts(&conn, "2026-12-05", "2026-12-01", "2026-12-05")
             .expect_err("start > end must fail");
         assert_eq!(err.code, "VALIDATION_ERROR");
+    }
+
+    #[test]
+    fn historical_ledger_entry_resolves_archived_label_name_and_preserves_unset_snapshot() {
+        let (_dir, mut conn) = setup_db();
+
+        let label = crate::services::labels::create_label(&conn, "Client Work", None)
+            .expect("create label");
+
+        let labeled_entry =
+            create_task_for_date(&mut conn, "2026-11-28", "2026-11-28", "Send invoice")
+                .expect("create labeled task");
+        conn.execute(
+            "UPDATE task_day_entries SET label_id_snapshot = ?1 WHERE id = ?2",
+            rusqlite::params![&label.id, &labeled_entry.id],
+        )
+        .expect("attach label snapshot");
+
+        let _unlabeled_entry =
+            create_task_for_date(&mut conn, "2026-11-28", "2026-11-28", "Inbox zero")
+                .expect("create unlabeled task");
+
+        crate::services::labels::archive_label(&conn, &label.id).expect("archive label");
+
+        let past_ledger = get_ledger_for_date(&mut conn, "2026-11-28", "2026-12-03")
+            .expect("get historical ledger");
+        assert!(!past_ledger.can_edit);
+        assert_eq!(past_ledger.entries.len(), 2);
+
+        assert_eq!(past_ledger.entries[0].title_snapshot, "Send invoice");
+        assert_eq!(past_ledger.entries[0].status, "open");
+        assert_eq!(
+            past_ledger.entries[0].label_id_snapshot.as_deref(),
+            Some(label.id.as_str())
+        );
+        assert_eq!(
+            past_ledger.entries[0].label_name.as_deref(),
+            Some("Client Work")
+        );
+
+        assert_eq!(past_ledger.entries[1].title_snapshot, "Inbox zero");
+        assert_eq!(past_ledger.entries[1].label_id_snapshot, None);
+        assert_eq!(past_ledger.entries[1].label_name, None);
+
+        let no_label_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM labels WHERE name = 'No label'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count virtual no label rows");
+        assert_eq!(no_label_rows, 0);
     }
 }

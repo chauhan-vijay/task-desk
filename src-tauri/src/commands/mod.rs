@@ -152,3 +152,21 @@ pub fn reparent_label(
     let conn = lock_db(&state)?;
     labels::reparent_label(&conn, &id, parent_id.as_deref())
 }
+
+#[tauri::command]
+pub fn list_archived_labels(state: State<'_, DbState>) -> Result<Vec<LabelDto>, AppError> {
+    let conn = lock_db(&state)?;
+    labels::list_archived_labels(&conn)
+}
+
+#[tauri::command]
+pub fn archive_label(state: State<'_, DbState>, id: String) -> Result<LabelDto, AppError> {
+    let conn = lock_db(&state)?;
+    labels::archive_label(&conn, &id)
+}
+
+#[tauri::command]
+pub fn restore_label(state: State<'_, DbState>, id: String) -> Result<LabelDto, AppError> {
+    let conn = lock_db(&state)?;
+    labels::restore_label(&conn, &id)
+}

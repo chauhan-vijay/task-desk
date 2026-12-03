@@ -506,6 +506,9 @@ describe('App Settings and label hierarchy management', () => {
       if (command === 'list_labels') {
         return [];
       }
+      if (command === 'list_archived_labels') {
+        return [];
+      }
       throw new Error(`Unexpected command: ${command}`);
     });
 
@@ -548,6 +551,9 @@ describe('App Settings and label hierarchy management', () => {
       }
       if (command === 'list_labels') {
         return [...labelsStore];
+      }
+      if (command === 'list_archived_labels') {
+        return [];
       }
       if (command === 'create_label') {
         const { name, parentId } = args as {
@@ -651,5 +657,188 @@ describe('App Settings and label hierarchy management', () => {
         parentId: null,
       });
     });
+  });
+
+  it('archives and restores labels in Settings with archived-parent root fallback', async () => {
+    const labelsStore: Array<{
+      id: string;
+      name: string;
+      parentId: string | null;
+      sortOrder: number;
+      createdAt: string;
+      archivedAt: string | null;
+    }> = [
+      {
+        id: 'lbl-parent',
+        name: 'Work',
+        parentId: null,
+        sortOrder: 0,
+        createdAt: '2026-12-01T10:00:00Z',
+        archivedAt: null,
+      },
+      {
+        id: 'lbl-child',
+        name: 'Support',
+        parentId: 'lbl-parent',
+        sortOrder: 0,
+        createdAt: '2026-12-01T10:01:00Z',
+        archivedAt: null,
+      },
+    ];
+
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return { ...readyHealth, schemaVersion: 3 };
+      }
+      if (command === 'list_today_tasks') {
+        return { date: '2026-12-03', entries: [] };
+      }
+      if (command === 'list_labels') {
+        return labelsStore.filter((l) => l.archivedAt === null);
+      }
+      if (command === 'list_archived_labels') {
+        return labelsStore.filter((l) => l.archivedAt !== null);
+      }
+      if (command === 'archive_label') {
+        const { id } = args as { id: string };
+        const found = labelsStore.find((l) => l.id === id);
+        if (!found) {
+          throw { code: 'VALIDATION_ERROR', message: 'Label not found' };
+        }
+        found.archivedAt = '2026-12-03T14:00:00Z';
+        return { ...found };
+      }
+      if (command === 'restore_label') {
+        const { id } = args as { id: string };
+        const found = labelsStore.find((l) => l.id === id);
+        if (!found) {
+          throw { code: 'VALIDATION_ERROR', message: 'Label not found' };
+        }
+        found.archivedAt = null;
+        const parent = found.parentId
+          ? labelsStore.find((l) => l.id === found.parentId)
+          : null;
+        if (!parent || parent.archivedAt !== null) {
+          found.parentId = null;
+          found.sortOrder = 1;
+        }
+        return { ...found };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    await screen.findByLabelText('Add a task for Today');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+    expect(
+      await screen.findByText('Support', { selector: 'span' }),
+    ).toBeInTheDocument();
+
+    // Archive Support and Work.
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Support' }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Support', { selector: 'span' }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole('button', { name: /Archived labels \(1\)/i }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Work' }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Work', { selector: 'span' }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Parent dropdown in create form should no longer contain Work or Support.
+    const parentSelect = screen.getByLabelText('Parent label');
+    expect(parentSelect).not.toHaveTextContent('Work');
+    expect(parentSelect).not.toHaveTextContent('Support');
+
+    // Expand Archived labels section and restore Support (whose parent Work is still archived).
+    fireEvent.click(
+      screen.getByRole('button', { name: /Archived labels \(2\)/i }),
+    );
+    expect(screen.getByText('Support')).toBeInTheDocument();
+    expect(screen.getByText('Work')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Support' }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /Archived labels \(1\)/i }),
+      ).toBeInTheDocument();
+    });
+
+    // Restored Support appears back in active hierarchy at root.
+    const activeTree = screen.getByRole('list', { name: 'Labels hierarchy' });
+    expect(activeTree).toHaveTextContent('Support');
+    expect(screen.getByLabelText('Parent for Support')).toHaveValue('');
+  });
+
+  it('displays archived label name badge on historical ledger entries in TodayView', async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return { ...readyHealth, schemaVersion: 3 };
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [],
+          carryForwardPrompt: null,
+        };
+      }
+      if (command === 'get_ledger_for_date') {
+        const { date } = args as { date: string };
+        return {
+          date,
+          today: '2026-12-03',
+          canEdit: false,
+          entries: [
+            {
+              id: 'entry-hist-1',
+              taskId: 'task-hist-1',
+              taskDate: date,
+              status: 'open',
+              titleSnapshot: 'Historical labeled task',
+              labelIdSnapshot: 'lbl-archived',
+              labelName: 'Legacy Client',
+              sortOrder: 0,
+            },
+            {
+              id: 'entry-hist-2',
+              taskId: 'task-hist-2',
+              taskDate: date,
+              status: 'open',
+              titleSnapshot: 'Historical unlabeled task',
+              labelIdSnapshot: null,
+              labelName: null,
+              sortOrder: 1,
+            },
+          ],
+          carryForwardPrompt: null,
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    await screen.findByLabelText('Add a task for Today');
+
+    const dateInput = screen.getByLabelText('Choose ledger date');
+    fireEvent.change(dateInput, { target: { value: '2026-11-28' } });
+
+    expect(
+      await screen.findByText('Historical labeled task'),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Label: Legacy Client')).toHaveTextContent(
+      'Legacy Client',
+    );
+    expect(screen.getByText('Historical unlabeled task')).toBeInTheDocument();
+    expect(screen.getByRole('note')).toHaveTextContent(/Read-only/);
   });
 });
