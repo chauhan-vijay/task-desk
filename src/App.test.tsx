@@ -463,3 +463,193 @@ describe('App Today ledger', () => {
     }
   });
 });
+
+describe('App Settings and label hierarchy management', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+  });
+
+  it('switches between Today and Settings, uses labels terminology, and preserves in-session Today mutations', async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return { ...readyHealth, schemaVersion: 3 };
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [
+            {
+              id: 'entry-keep',
+              taskId: 'task-keep',
+              taskDate: '2026-12-03',
+              status: 'open',
+              titleSnapshot: 'Preserved Today task',
+              sortOrder: 0,
+            },
+          ],
+          carryForwardPrompt: null,
+        };
+      }
+      if (command === 'create_task_for_today') {
+        const { title } = args as { title: string };
+        return {
+          id: 'entry-added',
+          taskId: 'task-added',
+          taskDate: '2026-12-03',
+          status: 'open',
+          titleSnapshot: title,
+          sortOrder: 1,
+        };
+      }
+      if (command === 'list_labels') {
+        return [];
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText('Preserved Today task')).toBeInTheDocument();
+
+    const quickAdd = screen.getByLabelText('Add a task for Today');
+    fireEvent.change(quickAdd, { target: { value: 'In-session new task' } });
+    fireEvent.keyDown(quickAdd, { key: 'Enter' });
+    expect(await screen.findByText('In-session new task')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+
+    expect(await screen.findByRole('heading', { name: 'Labels' })).toBeInTheDocument();
+    expect(screen.getByText('No label')).toBeInTheDocument();
+    expect(document.body.textContent?.toLowerCase()).not.toContain('tag');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Today' }));
+    expect(screen.getByText('Preserved Today task')).toBeInTheDocument();
+    expect(screen.getByText('In-session new task')).toBeInTheDocument();
+  });
+
+  it('creates, renames, reparents labels and surfaces validation errors', async () => {
+    const labelsStore: Array<{
+      id: string;
+      name: string;
+      parentId: string | null;
+      sortOrder: number;
+      createdAt: string;
+      archivedAt: string | null;
+    }> = [];
+
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return { ...readyHealth, schemaVersion: 3 };
+      }
+      if (command === 'list_today_tasks') {
+        return { date: '2026-12-03', entries: [] };
+      }
+      if (command === 'list_labels') {
+        return [...labelsStore];
+      }
+      if (command === 'create_label') {
+        const { name, parentId } = args as {
+          name: string;
+          parentId: string | null;
+        };
+        const created = {
+          id: `lbl-${labelsStore.length + 1}`,
+          name: name.trim(),
+          parentId,
+          sortOrder: labelsStore.length,
+          createdAt: '2026-12-03T12:00:00Z',
+          archivedAt: null,
+        };
+        labelsStore.push(created);
+        return created;
+      }
+      if (command === 'rename_label') {
+        const { id, name } = args as { id: string; name: string };
+        const found = labelsStore.find((l) => l.id === id);
+        if (!found) {
+          throw { code: 'VALIDATION_ERROR', message: 'Label not found' };
+        }
+        found.name = name.trim();
+        return { ...found };
+      }
+      if (command === 'reparent_label') {
+        const { id, parentId } = args as {
+          id: string;
+          parentId: string | null;
+        };
+        if (id === 'lbl-1' && parentId === 'lbl-2') {
+          throw {
+            code: 'VALIDATION_ERROR',
+            message:
+              'Cannot nest a label under itself or one of its descendants',
+          };
+        }
+        const found = labelsStore.find((l) => l.id === id);
+        if (!found) {
+          throw { code: 'VALIDATION_ERROR', message: 'Label not found' };
+        }
+        found.parentId = parentId;
+        return { ...found };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    await screen.findByLabelText('Add a task for Today');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+    const nameInput = await screen.findByLabelText('New label name');
+
+    // Blank label name is rejected in UI without calling IPC.
+    fireEvent.change(nameInput, { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add label' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /VALIDATION_ERROR/,
+    );
+    expect(mockedInvoke).not.toHaveBeenCalledWith(
+      'create_label',
+      expect.anything(),
+    );
+
+    // Create root label "Work".
+    fireEvent.change(nameInput, { target: { value: 'Work' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add label' }));
+    expect(await screen.findByText('Work', { selector: 'span' })).toBeInTheDocument();
+
+    // Create nested label "Support" under "Work".
+    const parentSelect = screen.getByLabelText('Parent label');
+    fireEvent.change(nameInput, { target: { value: 'Support' } });
+    fireEvent.change(parentSelect, { target: { value: 'lbl-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add label' }));
+    expect(await screen.findByText('Support', { selector: 'span' })).toBeInTheDocument();
+
+    // Rename "Work" to "Client Work".
+    const renameButtons = screen.getAllByRole('button', { name: 'Rename' });
+    fireEvent.click(renameButtons[0]);
+    const editInput = screen.getByLabelText('Edit name for Work');
+    fireEvent.change(editInput, { target: { value: 'Client Work' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(
+      await screen.findByText('Client Work', { selector: 'span' }),
+    ).toBeInTheDocument();
+
+    // Attempting a cycle (Client Work -> Support) surfaces VALIDATION_ERROR.
+    const rowParentSelect = screen.getByLabelText('Parent for Client Work');
+    fireEvent.change(rowParentSelect, { target: { value: 'lbl-2' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Cannot nest a label under itself or one of its descendants/,
+    );
+
+    // Valid re-parent: move Support to root.
+    const childParentSelect = screen.getByLabelText('Parent for Support');
+    fireEvent.change(childParentSelect, { target: { value: '' } });
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith('reparent_label', {
+        id: 'lbl-2',
+        parentId: null,
+      });
+    });
+  });
+});
