@@ -1,6 +1,7 @@
 use crate::db::DbState;
 use crate::error::AppError;
 use crate::services::{self, AppHealth, SettingDto};
+use crate::StartupTimer;
 use tauri::State;
 
 fn lock_db<'a>(state: &'a State<'_, DbState>) -> Result<std::sync::MutexGuard<'a, rusqlite::Connection>, AppError> {
@@ -11,9 +12,14 @@ fn lock_db<'a>(state: &'a State<'_, DbState>) -> Result<std::sync::MutexGuard<'a
 }
 
 #[tauri::command]
-pub fn get_app_health(state: State<'_, DbState>) -> Result<AppHealth, AppError> {
+pub fn get_app_health(
+    state: State<'_, DbState>,
+    startup_timer: State<'_, StartupTimer>,
+) -> Result<AppHealth, AppError> {
     let conn = lock_db(&state)?;
-    services::get_app_health(&conn, &state.db_path)
+    let mut health = services::get_app_health(&conn, &state.db_path, 0)?;
+    health.startup_ms = startup_timer.record_ready();
+    Ok(health)
 }
 
 #[tauri::command]

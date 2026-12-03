@@ -5,6 +5,7 @@ export interface AppHealth {
   dbReady: boolean;
   schemaVersion: number;
   dbPath: string;
+  startupMs: number;
 }
 
 export interface SettingDto {

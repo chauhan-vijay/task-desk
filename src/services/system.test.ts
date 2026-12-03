@@ -20,6 +20,7 @@ describe('system IPC service', () => {
       dbReady: true,
       schemaVersion: 1,
       dbPath: '/home/user/.local/share/com.taskdesk.app/task-desk.db',
+      startupMs: 84,
     };
     mockedInvoke.mockResolvedValueOnce(payload);
 

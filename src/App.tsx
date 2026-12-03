@@ -89,6 +89,12 @@ export function App() {
                   {health.status} (v{health.schemaVersion})
                 </span>
               </div>
+              <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3.5 py-2 text-slate-700">
+                <span className="font-medium">Cold start</span>
+                <span className="font-mono text-xs font-semibold">
+                  {health.startupMs} ms
+                </span>
+              </div>
               <p className="text-xs text-slate-500 break-all">
                 Storage: {health.dbPath}
               </p>
