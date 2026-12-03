@@ -125,9 +125,9 @@ export function LabelView({
   return (
     <section
       aria-label="Label view"
-      className="flex-1 min-h-0 flex flex-col overflow-y-auto px-6 py-4 sm:px-10"
+      className="flex-1 min-h-0 flex flex-col overflow-y-auto px-4 py-4 sm:px-8 md:px-12 lg:px-20 xl:px-28"
     >
-      <div className="mx-auto w-full max-w-3xl space-y-5">
+      <div className="w-full space-y-5">
         {loading ? (
           <p className="py-6 text-sm text-slate-500" role="status">
             Loading label tasks…

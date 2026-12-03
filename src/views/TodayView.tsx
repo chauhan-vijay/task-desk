@@ -428,8 +428,8 @@ export function TodayView({
       aria-label="Today ledger"
       className="flex-1 min-h-0 flex flex-col"
     >
-      <div className="shrink-0 border-b border-slate-100 px-6 py-2.5 sm:px-10">
-        <div className="mx-auto w-full max-w-3xl flex flex-wrap items-center justify-between gap-2">
+      <div className="shrink-0 border-b border-slate-100 px-4 py-2.5 sm:px-8 md:px-12 lg:px-20 xl:px-28">
+        <div className="w-full flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-baseline gap-2">
             <h2 className="text-base sm:text-lg font-semibold text-slate-900">
               {headingLabel}
@@ -509,8 +509,8 @@ export function TodayView({
         )}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-3 sm:px-10">
-        <div className="mx-auto w-full max-w-3xl space-y-3">
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 sm:px-8 md:px-12 lg:px-20 xl:px-28">
+        <div className="w-full space-y-3">
         {!canEdit && (
           <div
             role="note"
@@ -619,8 +619,8 @@ export function TodayView({
       </div>
 
       {(actionError || isToday) && (
-        <div className="shrink-0 border-t border-slate-200 bg-white px-6 py-3 sm:px-10">
-          <div className="mx-auto w-full max-w-3xl space-y-2">
+        <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-8 md:px-12 lg:px-20 xl:px-28">
+          <div className="w-full space-y-2">
           {actionError && (
             <div
               role="alert"

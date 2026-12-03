@@ -98,9 +98,9 @@ export function AllTasksView({
   return (
     <section
       aria-label="All tasks"
-      className="flex-1 min-h-0 flex flex-col overflow-y-auto px-6 py-4 sm:px-10"
+      className="flex-1 min-h-0 flex flex-col overflow-y-auto px-4 py-4 sm:px-8 md:px-12 lg:px-20 xl:px-28"
     >
-      <div className="mx-auto w-full max-w-3xl space-y-4">
+      <div className="w-full space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
