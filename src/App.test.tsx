@@ -329,8 +329,8 @@ describe('App Today ledger', () => {
     fireEvent.keyDown(editInput, { key: 'Enter' });
     expect(await screen.findByText('Edited yesterday')).toBeInTheDocument();
 
-    // Select < D - 1 (2026-11-30) via date input -> read-only.
-    const dateInput = screen.getByLabelText('Select ledger date');
+    // Pick < D - 1 (2026-11-30) via date input -> read-only.
+    const dateInput = screen.getByLabelText('Choose ledger date');
     fireEvent.change(dateInput, { target: { value: '2026-11-30' } });
     expect(await screen.findByText('Old item')).toBeInTheDocument();
     expect(screen.getByRole('note')).toHaveTextContent(/Read-only/);

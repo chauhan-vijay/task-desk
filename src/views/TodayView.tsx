@@ -237,7 +237,7 @@ export function TodayView({ initialLedger }: TodayViewProps) {
 
           <input
             type="date"
-            aria-label="Select ledger date"
+            aria-label="Choose ledger date"
             value={ledger.date}
             max={today}
             disabled={navigating}
