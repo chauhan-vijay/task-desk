@@ -9,6 +9,7 @@ pub struct AppHealth {
     pub db_ready: bool,
     pub schema_version: i64,
     pub db_path: String,
+    pub startup_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -18,8 +19,12 @@ pub struct SettingDto {
     pub value: String,
 }
 
-/// Returns shell readiness, latest applied migration version, and DB path.
-pub fn get_app_health(conn: &Connection, db_path: &str) -> Result<AppHealth, AppError> {
+/// Returns shell readiness, latest applied migration version, DB path, and cold-start ms.
+pub fn get_app_health(
+    conn: &Connection,
+    db_path: &str,
+    startup_ms: u64,
+) -> Result<AppHealth, AppError> {
     let schema_version: i64 = conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
         [],
@@ -31,6 +36,7 @@ pub fn get_app_health(conn: &Connection, db_path: &str) -> Result<AppHealth, App
         db_ready: true,
         schema_version,
         db_path: db_path.to_string(),
+        startup_ms,
     })
 }
 
@@ -86,10 +92,15 @@ mod tests {
         let db_path = dir.path().join(db::DB_FILE_NAME);
         let conn = db::open_at_path(&db_path).expect("open db");
 
-        let health = get_app_health(&conn, &db_path.to_string_lossy()).expect("get_app_health");
+        let health =
+            get_app_health(&conn, &db_path.to_string_lossy(), 42).expect("get_app_health");
         assert_eq!(health.status, "ready");
         assert!(health.db_ready);
         assert_eq!(health.schema_version, 1);
+        assert_eq!(health.startup_ms, 42);
+
+        let json = serde_json::to_value(&health).expect("serialize AppHealth");
+        assert_eq!(json["startupMs"], 42);
 
         assert_eq!(get_setting(&conn, "theme").expect("get missing"), None);
 

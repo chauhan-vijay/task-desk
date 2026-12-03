@@ -21,15 +21,17 @@ describe('App shell', () => {
       dbReady: true,
       schemaVersion: 1,
       dbPath: '/tmp/appdata/task-desk.db',
+      startupMs: 128,
     });
 
     render(<App />);
 
     await waitFor(() => {
       expect(screen.getByText(/ready \(v1\)/i)).toBeInTheDocument();
+      expect(screen.getByRole('main')).toHaveFocus();
     });
+    expect(screen.getByText(/128 ms/)).toBeInTheDocument();
     expect(screen.getByText(/\/tmp\/appdata\/task-desk\.db/)).toBeInTheDocument();
-    expect(screen.getByRole('main')).toHaveFocus();
   });
 
   it('renders structured AppError alert when startup IPC fails', async () => {
