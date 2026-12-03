@@ -1616,3 +1616,279 @@ describe('App Settings and label hierarchy management', () => {
     ).toBeInTheDocument();
   });
 });
+
+describe('App navigation, Upcoming, All Tasks, and Label views', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+  });
+
+  it('navigates across Today, Upcoming, All Tasks, Label view, and Settings while preserving Today input', async () => {
+    const activeLabels = [
+      {
+        id: 'lbl-work',
+        name: 'Work',
+        parentId: null,
+        sortOrder: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        archivedAt: null,
+      },
+      {
+        id: 'lbl-client-a',
+        name: 'ClientA',
+        parentId: 'lbl-work',
+        sortOrder: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        archivedAt: null,
+      },
+      {
+        id: 'lbl-empty',
+        name: 'Empty',
+        parentId: 'lbl-work',
+        sortOrder: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        archivedAt: null,
+      },
+    ];
+
+    const tasksStore = [
+      {
+        id: 'task-today',
+        title: 'Submit expense report',
+        labelId: 'lbl-work',
+        labelName: 'Work',
+        dueDate: '2026-12-03',
+        sortOrder: 0,
+        createdAt: '2026-12-03T08:00:00Z',
+        resolvedAt: null,
+        isCompleted: false,
+      },
+      {
+        id: 'task-upcoming',
+        title: 'ClientA quarterly review',
+        labelId: 'lbl-client-a',
+        labelName: 'ClientA',
+        dueDate: '2026-12-12',
+        sortOrder: 1,
+        createdAt: '2026-12-03T09:00:00Z',
+        resolvedAt: null,
+        isCompleted: false,
+      },
+      {
+        id: 'task-done',
+        title: 'Archived sprint retro',
+        labelId: null,
+        labelName: null,
+        dueDate: '2026-12-03',
+        sortOrder: 2,
+        createdAt: '2026-12-02T09:00:00Z',
+        resolvedAt: '2026-12-03T10:00:00Z',
+        isCompleted: true,
+      },
+    ];
+
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return { ...readyHealth, schemaVersion: 4 };
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [],
+          carryForwardPrompt: null,
+        };
+      }
+      if (command === 'list_labels') {
+        return activeLabels;
+      }
+      if (command === 'list_archived_labels') {
+        return [
+          {
+            id: 'lbl-old',
+            name: 'Old',
+            parentId: null,
+            sortOrder: 0,
+            createdAt: '2026-11-01T00:00:00Z',
+            archivedAt: '2026-12-01T00:00:00Z',
+          },
+        ];
+      }
+      if (command === 'list_upcoming_tasks') {
+        return tasksStore.filter((t) => !t.isCompleted && t.dueDate);
+      }
+      if (command === 'list_all_tasks') {
+        const { filter } = args as { filter: 'incomplete' | 'completed' | 'all' };
+        if (filter === 'incomplete') {
+          return tasksStore.filter((t) => !t.isCompleted);
+        }
+        if (filter === 'completed') {
+          return tasksStore.filter((t) => t.isCompleted);
+        }
+        return [...tasksStore];
+      }
+      if (command === 'get_label_view') {
+        const { labelId } = args as { labelId: string };
+        expect(labelId).toBe('lbl-work');
+        return {
+          label: activeLabels[0],
+          directTasks: [tasksStore[0]],
+          childGroups: [
+            {
+              label: activeLabels[1],
+              tasks: [tasksStore[1]],
+            },
+          ],
+        };
+      }
+      if (command === 'toggle_task_completion') {
+        const { taskId } = args as { taskId: string };
+        const target = tasksStore.find((t) => t.id === taskId)!;
+        target.isCompleted = !target.isCompleted;
+        target.resolvedAt = target.isCompleted ? '2026-12-03T12:00:00Z' : null;
+        return { ...target };
+      }
+      if (command === 'delete_task') {
+        const { taskId } = args as { taskId: string };
+        const idx = tasksStore.findIndex((t) => t.id === taskId);
+        if (idx >= 0) {
+          tasksStore.splice(idx, 1);
+        }
+        return undefined;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+
+    // Startup focuses Today quick-add; type a draft to verify preservation across navigation.
+    const quickAdd = (await screen.findByLabelText(
+      'Add a task for Today',
+    )) as HTMLInputElement;
+    fireEvent.change(quickAdd, { target: { value: 'Unsaved Today draft' } });
+
+    // Switch to Upcoming view.
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Upcoming' }));
+
+    const upcomingSection = await screen.findByLabelText('Upcoming tasks');
+    expect(
+      within(upcomingSection).getByText('Submit expense report'),
+    ).toBeInTheDocument();
+    expect(
+      within(upcomingSection).getByText('ClientA quarterly review'),
+    ).toBeInTheDocument();
+    expect(
+      within(upcomingSection).queryByText('Archived sprint retro'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(upcomingSection).getByLabelText('Due 2026-12-12'),
+    ).toBeInTheDocument();
+    expect(
+      within(upcomingSection).getByRole('button', {
+        name: 'Change label for ClientA quarterly review',
+      }),
+    ).toBeInTheDocument();
+
+    // Switch to All Tasks and test Incomplete / Completed / All filters + context menu delete.
+    fireEvent.click(within(nav).getByRole('button', { name: 'All Tasks' }));
+    const allTasksSection = await screen.findByLabelText('All tasks');
+    expect(
+      within(allTasksSection).getByText('Submit expense report'),
+    ).toBeInTheDocument();
+    expect(
+      within(allTasksSection).queryByText('Archived sprint retro'),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      within(allTasksSection).getByRole('button', { name: 'Completed' }),
+    );
+    expect(
+      await within(allTasksSection).findByText('Archived sprint retro'),
+    ).toBeInTheDocument();
+    expect(
+      within(allTasksSection).queryByText('Submit expense report'),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(within(allTasksSection).getByRole('button', { name: 'All' }));
+    expect(
+      await within(allTasksSection).findByText('Submit expense report'),
+    ).toBeInTheDocument();
+    expect(
+      within(allTasksSection).getByText('Archived sprint retro'),
+    ).toBeInTheDocument();
+
+    // Delete 'Archived sprint retro' via context menu in All Tasks.
+    fireEvent.click(
+      within(allTasksSection).getByRole('button', {
+        name: 'Task actions for Archived sprint retro',
+      }),
+    );
+    const retroMenu = within(allTasksSection).getByRole('menu', {
+      name: 'Actions for Archived sprint retro',
+    });
+    fireEvent.click(within(retroMenu).getByRole('menuitem', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(
+        within(allTasksSection).queryByText('Archived sprint retro'),
+      ).not.toBeInTheDocument();
+    });
+
+    // Open Labels nav menu: active labels appear, archived 'Old' is excluded.
+    fireEvent.click(within(nav).getByRole('button', { name: 'Labels' }));
+    const labelNavMenu = await screen.findByRole('menu', {
+      name: 'Active labels',
+    });
+    expect(
+      within(labelNavMenu).getByRole('menuitem', { name: 'Work' }),
+    ).toBeInTheDocument();
+    expect(
+      within(labelNavMenu).getByRole('menuitem', { name: 'ClientA' }),
+    ).toBeInTheDocument();
+    expect(
+      within(labelNavMenu).queryByRole('menuitem', { name: 'Old' }),
+    ).not.toBeInTheDocument();
+
+    // Select Work -> Label view renders direct tasks separately from non-empty child groups, hiding Empty.
+    fireEvent.click(
+      within(labelNavMenu).getByRole('menuitem', { name: 'Work' }),
+    );
+    const labelSection = await screen.findByLabelText('Label view');
+    const directSection = within(labelSection).getByLabelText(
+      'Direct tasks for Work',
+    );
+    expect(
+      within(directSection).getByText('Submit expense report'),
+    ).toBeInTheDocument();
+
+    const childGroup = within(labelSection).getByLabelText(
+      'Label group: ClientA',
+    );
+    expect(
+      within(childGroup).getByText('ClientA quarterly review'),
+    ).toBeInTheDocument();
+    expect(
+      within(labelSection).queryByLabelText('Label group: Empty'),
+    ).not.toBeInTheDocument();
+
+    // Toggle completion in Label view.
+    fireEvent.click(
+      within(directSection).getByRole('checkbox', {
+        name: 'Complete Submit expense report',
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        within(directSection).getByRole('checkbox', {
+          name: 'Mark Submit expense report open',
+        }),
+      ).toBeChecked();
+    });
+
+    // Return to Today: unsaved quick-add draft is preserved.
+    fireEvent.click(within(nav).getByRole('button', { name: 'Today view' }));
+    expect(
+      (screen.getByLabelText('Add a task for Today') as HTMLInputElement).value,
+    ).toBe('Unsaved Today draft');
+  });
+});

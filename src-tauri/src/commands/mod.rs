@@ -2,7 +2,8 @@ use crate::db::DbState;
 use crate::error::AppError;
 use crate::services::labels::{self, LabelDto};
 use crate::services::ledger::{
-    self, local_today_date, CalendarDayCountDto, TaskDayEntryDto, TodayLedgerDto,
+    self, local_today_date, AllTasksFilter, CalendarDayCountDto, LabelViewDto, TaskDayEntryDto,
+    TaskItemDto, TodayLedgerDto,
 };
 use crate::services::{self, AppHealth, SettingDto};
 use crate::StartupTimer;
@@ -153,6 +154,81 @@ pub fn get_calendar_counts(
     let conn = lock_db(&state)?;
     let today = local_today_date();
     ledger::get_calendar_counts(&conn, &start_date, &end_date, &today)
+}
+
+#[tauri::command]
+pub fn list_upcoming_tasks(state: State<'_, DbState>) -> Result<Vec<TaskItemDto>, AppError> {
+    let conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::list_upcoming_tasks(&conn, &today)
+}
+
+#[tauri::command]
+pub fn list_all_tasks(
+    state: State<'_, DbState>,
+    filter: AllTasksFilter,
+) -> Result<Vec<TaskItemDto>, AppError> {
+    let conn = lock_db(&state)?;
+    ledger::list_all_tasks(&conn, filter)
+}
+
+#[tauri::command]
+pub fn get_label_view(
+    state: State<'_, DbState>,
+    label_id: String,
+) -> Result<LabelViewDto, AppError> {
+    let conn = lock_db(&state)?;
+    ledger::get_label_view(&conn, &label_id)
+}
+
+#[tauri::command]
+pub fn toggle_task_completion(
+    state: State<'_, DbState>,
+    task_id: String,
+) -> Result<TaskItemDto, AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::toggle_task_completion(&mut conn, &task_id, &today)
+}
+
+#[tauri::command]
+pub fn update_task_title(
+    state: State<'_, DbState>,
+    task_id: String,
+    title: String,
+) -> Result<TaskItemDto, AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::update_task_title(&mut conn, &task_id, &today, &title)
+}
+
+#[tauri::command]
+pub fn update_task_due_date(
+    state: State<'_, DbState>,
+    task_id: String,
+    due_date: Option<String>,
+) -> Result<TaskItemDto, AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::update_task_due_date(&mut conn, &task_id, &today, due_date.as_deref())
+}
+
+#[tauri::command]
+pub fn update_task_label(
+    state: State<'_, DbState>,
+    task_id: String,
+    label_id: Option<String>,
+) -> Result<TaskItemDto, AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::update_task_label(&mut conn, &task_id, &today, label_id.as_deref())
+}
+
+#[tauri::command]
+pub fn delete_task(state: State<'_, DbState>, task_id: String) -> Result<(), AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::delete_task(&mut conn, &task_id, &today)
 }
 
 #[tauri::command]

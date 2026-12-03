@@ -1,12 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppError } from './services/ipc';
 import { normalizeIpcError } from './services/ipc';
+import type { Label } from './services/labels';
+import { flattenLabelTree, listLabels } from './services/labels';
 import type { TodayLedger } from './services/ledger';
 import { listTodayTasks } from './services/ledger';
 import type { AppHealth } from './services/system';
 import { getAppHealth } from './services/system';
+import { AllTasksView } from './views/AllTasksView';
+import { LabelView } from './views/LabelView';
 import { SettingsView } from './views/SettingsView';
 import { TodayView } from './views/TodayView';
+import { UpcomingView } from './views/UpcomingView';
+
+type ActiveView = 'today' | 'upcoming' | 'all' | 'label' | 'settings';
 
 function getLocalTodayString(): string {
   const now = new Date();
@@ -21,8 +28,13 @@ export function App() {
   const [ledger, setLedger] = useState<TodayLedger | null>(null);
   const [error, setError] = useState<AppError | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeView, setActiveView] = useState<'today' | 'settings'>('today');
+  const [activeView, setActiveView] = useState<ActiveView>('today');
+  const [selectedLabelId, setSelectedLabelId] = useState<string | null>(null);
+  const [labelMenuOpen, setLabelMenuOpen] = useState(false);
+  const [navLabels, setNavLabels] = useState<Label[]>([]);
+  const [todayRefreshToken, setTodayRefreshToken] = useState(0);
   const lastLocalDateRef = useRef<string>(getLocalTodayString());
+  const labelMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -94,20 +106,205 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!labelMenuOpen) {
+      return;
+    }
+
+    function handleMouseDown(event: MouseEvent) {
+      if (
+        labelMenuRef.current &&
+        !labelMenuRef.current.contains(event.target as Node)
+      ) {
+        setLabelMenuOpen(false);
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setLabelMenuOpen(false);
+      }
+    }
+
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [labelMenuOpen]);
+
+  const flattenedNavLabels = useMemo(
+    () => flattenLabelTree(navLabels),
+    [navLabels],
+  );
+
+  const selectedLabelName = useMemo(
+    () => navLabels.find((l) => l.id === selectedLabelId)?.name ?? null,
+    [navLabels, selectedLabelId],
+  );
+
+  function handleSelectView(view: Exclude<ActiveView, 'label'>) {
+    setLabelMenuOpen(false);
+    setActiveView(view);
+  }
+
+  function handleToggleLabelMenu() {
+    setLabelMenuOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        listLabels()
+          .then((loaded) => setNavLabels(loaded))
+          .catch(() => {
+            // Keep existing labels list if reload fails.
+          });
+      }
+      return next;
+    });
+  }
+
+  function handleSelectLabel(labelId: string) {
+    setSelectedLabelId(labelId);
+    setLabelMenuOpen(false);
+    setActiveView('label');
+  }
+
+  function handleTaskMutated() {
+    setTodayRefreshToken((prev) => prev + 1);
+  }
+
+  const todayDate = ledger?.today ?? ledger?.date ?? getLocalTodayString();
+
   return (
     <main className="h-screen h-dvh flex flex-col bg-white text-slate-900">
-      <header className="shrink-0 flex items-center justify-between border-b border-slate-200 px-4 py-3 sm:px-6">
-        <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-slate-900">
-          Task Desk
-        </h1>
+      <header className="shrink-0 flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-6">
+        <div className="flex items-center gap-4 min-w-0">
+          <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-slate-900 shrink-0">
+            Task Desk
+          </h1>
+
+          {!loading && !error && health && ledger && (
+            <nav
+              aria-label="Main navigation"
+              className="flex items-center gap-1"
+            >
+              <button
+                type="button"
+                aria-label="Today view"
+                aria-current={activeView === 'today' ? 'page' : undefined}
+                onClick={() => handleSelectView('today')}
+                className={
+                  activeView === 'today'
+                    ? 'rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white'
+                    : 'rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }
+              >
+                Today
+              </button>
+
+              <button
+                type="button"
+                aria-current={activeView === 'upcoming' ? 'page' : undefined}
+                onClick={() => handleSelectView('upcoming')}
+                className={
+                  activeView === 'upcoming'
+                    ? 'rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white'
+                    : 'rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }
+              >
+                Upcoming
+              </button>
+
+              <button
+                type="button"
+                aria-current={activeView === 'all' ? 'page' : undefined}
+                onClick={() => handleSelectView('all')}
+                className={
+                  activeView === 'all'
+                    ? 'rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white'
+                    : 'rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }
+              >
+                All Tasks
+              </button>
+
+              <div className="relative" ref={labelMenuRef}>
+                <button
+                  type="button"
+                  aria-label="Labels"
+                  aria-haspopup="menu"
+                  aria-expanded={labelMenuOpen}
+                  aria-current={activeView === 'label' ? 'page' : undefined}
+                  onClick={handleToggleLabelMenu}
+                  className={
+                    activeView === 'label'
+                      ? 'flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white'
+                      : 'flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }
+                >
+                  <span>
+                    {activeView === 'label' && selectedLabelName
+                      ? selectedLabelName
+                      : 'Labels'}
+                  </span>
+                  <span aria-hidden="true" className="text-[10px] opacity-75">
+                    ▾
+                  </span>
+                </button>
+
+                {labelMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Active labels"
+                    className="absolute left-0 z-20 mt-1 w-56 rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
+                  >
+                    {flattenedNavLabels.length === 0 ? (
+                      <div className="px-3 py-2 text-xs text-slate-500">
+                        <p>No active labels</p>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleSelectView('settings')}
+                          className="mt-1.5 font-medium text-slate-700 underline hover:text-slate-900"
+                        >
+                          Manage labels
+                        </button>
+                      </div>
+                    ) : (
+                      flattenedNavLabels.map((item) => (
+                        <button
+                          key={item.label.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleSelectLabel(item.label.id)}
+                          style={{ paddingLeft: `${12 + item.depth * 12}px` }}
+                          className={`block w-full truncate pr-3 py-1.5 text-left text-xs ${
+                            activeView === 'label' &&
+                            selectedLabelId === item.label.id
+                              ? 'bg-slate-100 font-semibold text-slate-900'
+                              : 'text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {item.label.name}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            </nav>
+          )}
+        </div>
+
         <button
           type="button"
           aria-label="Settings"
           aria-pressed={activeView === 'settings'}
           title={activeView === 'settings' ? 'Back to Today' : 'Settings'}
-          onClick={() =>
-            setActiveView((prev) => (prev === 'today' ? 'settings' : 'today'))
-          }
+          onClick={() => {
+            setLabelMenuOpen(false);
+            setActiveView((prev) => (prev === 'settings' ? 'today' : 'settings'));
+          }}
           className={
             activeView === 'settings'
               ? 'rounded-lg bg-slate-900 p-2 text-white transition-colors'
@@ -163,9 +360,36 @@ export function App() {
               <TodayView
                 initialLedger={ledger}
                 isActive={activeView === 'today'}
-                onOpenSettings={() => setActiveView('settings')}
+                refreshToken={todayRefreshToken}
+                onOpenSettings={() => handleSelectView('settings')}
               />
             </div>
+
+            {activeView === 'upcoming' && (
+              <UpcomingView
+                today={todayDate}
+                onOpenSettings={() => handleSelectView('settings')}
+                onTaskMutated={handleTaskMutated}
+              />
+            )}
+
+            {activeView === 'all' && (
+              <AllTasksView
+                today={todayDate}
+                onOpenSettings={() => handleSelectView('settings')}
+                onTaskMutated={handleTaskMutated}
+              />
+            )}
+
+            {activeView === 'label' && selectedLabelId && (
+              <LabelView
+                labelId={selectedLabelId}
+                today={todayDate}
+                onOpenSettings={() => handleSelectView('settings')}
+                onTaskMutated={handleTaskMutated}
+              />
+            )}
+
             {activeView === 'settings' && (
               <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 sm:px-6">
                 <div className="mx-auto max-w-3xl">
