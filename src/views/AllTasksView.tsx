@@ -39,8 +39,6 @@ export function AllTasksView({
   const {
     editingTaskId,
     setEditingTaskId,
-    menuTaskId,
-    setMenuTaskId,
     duePickerTaskId,
     setDuePickerTaskId,
     actionError,
@@ -100,7 +98,7 @@ export function AllTasksView({
   return (
     <section
       aria-label="All tasks"
-      className="flex-1 min-h-0 flex flex-col overflow-y-auto px-4 py-4 sm:px-6"
+      className="flex-1 min-h-0 flex flex-col overflow-y-auto px-6 py-4 sm:px-10"
     >
       <div className="mx-auto w-full max-w-3xl space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
@@ -173,7 +171,6 @@ export function AllTasksView({
             canEdit
             showLabelIndicator
             editingId={editingTaskId}
-            menuId={menuTaskId}
             duePickerId={duePickerTaskId}
             onStartEdit={(item) => {
               setEditingTaskId(item.id);
@@ -190,10 +187,6 @@ export function AllTasksView({
             onUpdateDueDate={(id, dueDate) => handleUpdateDueDate(id, dueDate)}
             onUpdateLabel={(id, labelId) => handleUpdateLabel(id, labelId)}
             onDelete={(id) => handleDelete(id)}
-            onToggleMenu={(id) =>
-              setMenuTaskId((prev) => (prev === id ? null : id))
-            }
-            onCloseMenu={() => setMenuTaskId(null)}
             onToggleDuePicker={(id) =>
               setDuePickerTaskId((prev) => (prev === id ? null : id))
             }

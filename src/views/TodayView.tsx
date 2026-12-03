@@ -57,7 +57,6 @@ export function TodayView({
   const [submitting, setSubmitting] = useState(false);
   const [navigating, setNavigating] = useState(false);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
-  const [menuEntryId, setMenuEntryId] = useState<string | null>(null);
   const [duePickerEntryId, setDuePickerEntryId] = useState<string | null>(null);
   const [quickAddDueOpen, setQuickAddDueOpen] = useState(false);
   const [actionError, setActionError] = useState<AppError | null>(null);
@@ -128,7 +127,6 @@ export function TodayView({
     setNavigating(true);
     setActionError(null);
     setEditingEntryId(null);
-    setMenuEntryId(null);
     setDuePickerEntryId(null);
 
     try {
@@ -284,7 +282,6 @@ export function TodayView({
                 entry.id === updated.id ? updated : entry,
               ),
       }));
-      setMenuEntryId(null);
     } catch (err) {
       setActionError(normalizeIpcError(err));
     }
@@ -303,7 +300,6 @@ export function TodayView({
           entry.id === updated.id ? updated : entry,
         ),
       }));
-      setMenuEntryId(null);
     } catch (err) {
       setActionError(normalizeIpcError(err));
     }
@@ -320,7 +316,6 @@ export function TodayView({
         ...prev,
         entries: prev.entries.filter((entry) => entry.id !== entryId),
       }));
-      setMenuEntryId(null);
     } catch (err) {
       setActionError(normalizeIpcError(err));
     }
@@ -433,8 +428,8 @@ export function TodayView({
       aria-label="Today ledger"
       className="flex-1 min-h-0 flex flex-col"
     >
-      <div className="shrink-0 border-b border-slate-100 px-4 py-2.5 sm:px-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="shrink-0 border-b border-slate-100 px-6 py-2.5 sm:px-10">
+        <div className="mx-auto w-full max-w-3xl flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-baseline gap-2">
             <h2 className="text-base sm:text-lg font-semibold text-slate-900">
               {headingLabel}
@@ -514,7 +509,8 @@ export function TodayView({
         )}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 sm:px-6 space-y-3">
+      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-3 sm:px-10">
+        <div className="mx-auto w-full max-w-3xl space-y-3">
         {!canEdit && (
           <div
             role="note"
@@ -592,7 +588,6 @@ export function TodayView({
                   today={today}
                   canEdit={canEdit}
                   editingId={editingEntryId}
-                  menuId={menuEntryId}
                   duePickerId={duePickerEntryId}
                   onStartEdit={(item) => {
                     const entry = group.entries.find((e) => e.id === item.id);
@@ -610,10 +605,6 @@ export function TodayView({
                     handleUpdateLabel(id, labelId)
                   }
                   onDelete={(id) => handleDeleteEntry(id)}
-                  onToggleMenu={(id) =>
-                    setMenuEntryId((prev) => (prev === id ? null : id))
-                  }
-                  onCloseMenu={() => setMenuEntryId(null)}
                   onToggleDuePicker={(id) =>
                     setDuePickerEntryId((prev) => (prev === id ? null : id))
                   }
@@ -624,10 +615,12 @@ export function TodayView({
             ))}
           </div>
         )}
+        </div>
       </div>
 
       {(actionError || isToday) && (
-        <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-6 space-y-2">
+        <div className="shrink-0 border-t border-slate-200 bg-white px-6 py-3 sm:px-10">
+          <div className="mx-auto w-full max-w-3xl space-y-2">
           {actionError && (
             <div
               role="alert"
@@ -737,6 +730,7 @@ export function TodayView({
               </button>
             </div>
           )}
+          </div>
         </div>
       )}
     </section>

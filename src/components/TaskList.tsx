@@ -10,7 +10,6 @@ interface TaskListProps {
   canEdit?: boolean;
   showLabelIndicator?: boolean;
   editingId: string | null;
-  menuId: string | null;
   duePickerId: string | null;
   onStartEdit: (item: TaskRowItem) => void;
   onCancelEdit: () => void;
@@ -22,8 +21,6 @@ interface TaskListProps {
   onUpdateDueDate: (id: string, dueDate: string | null) => Promise<void> | void;
   onUpdateLabel: (id: string, labelId: string | null) => Promise<void> | void;
   onDelete: (id: string) => Promise<void> | void;
-  onToggleMenu: (id: string) => void;
-  onCloseMenu: () => void;
   onToggleDuePicker: (id: string) => void;
   onCloseDuePicker: () => void;
   onOpenSettings?: () => void;
@@ -40,7 +37,6 @@ export function TaskList({
   canEdit = true,
   showLabelIndicator = true,
   editingId,
-  menuId,
   duePickerId,
   onStartEdit,
   onCancelEdit,
@@ -49,8 +45,6 @@ export function TaskList({
   onUpdateDueDate,
   onUpdateLabel,
   onDelete,
-  onToggleMenu,
-  onCloseMenu,
   onToggleDuePicker,
   onCloseDuePicker,
   onOpenSettings,
@@ -67,7 +61,6 @@ export function TaskList({
           canEdit={canEdit}
           showLabelIndicator={showLabelIndicator}
           isEditing={editingId === item.id}
-          isMenuOpen={menuId === item.id}
           isDuePickerOpen={duePickerId === item.id}
           onStartEdit={() => onStartEdit(item)}
           onCancelEdit={onCancelEdit}
@@ -76,8 +69,6 @@ export function TaskList({
           onUpdateDueDate={(dueDate) => onUpdateDueDate(item.id, dueDate)}
           onUpdateLabel={(labelId) => onUpdateLabel(item.id, labelId)}
           onDelete={() => onDelete(item.id)}
-          onToggleMenu={() => onToggleMenu(item.id)}
-          onCloseMenu={onCloseMenu}
           onToggleDuePicker={() => onToggleDuePicker(item.id)}
           onCloseDuePicker={onCloseDuePicker}
           onOpenSettings={onOpenSettings}

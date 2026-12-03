@@ -34,8 +34,6 @@ export function LabelView({
   const {
     editingTaskId,
     setEditingTaskId,
-    menuTaskId,
-    setMenuTaskId,
     duePickerTaskId,
     setDuePickerTaskId,
     actionError,
@@ -94,7 +92,6 @@ export function LabelView({
         canEdit
         showLabelIndicator={false}
         editingId={editingTaskId}
-        menuId={menuTaskId}
         duePickerId={duePickerTaskId}
         onStartEdit={(item) => {
           setEditingTaskId(item.id);
@@ -113,10 +110,6 @@ export function LabelView({
           handleUpdateLabel(id, nextLabelId)
         }
         onDelete={(id) => handleDelete(id)}
-        onToggleMenu={(id) =>
-          setMenuTaskId((prev) => (prev === id ? null : id))
-        }
-        onCloseMenu={() => setMenuTaskId(null)}
         onToggleDuePicker={(id) =>
           setDuePickerTaskId((prev) => (prev === id ? null : id))
         }
@@ -132,7 +125,7 @@ export function LabelView({
   return (
     <section
       aria-label="Label view"
-      className="flex-1 min-h-0 flex flex-col overflow-y-auto px-4 py-4 sm:px-6"
+      className="flex-1 min-h-0 flex flex-col overflow-y-auto px-6 py-4 sm:px-10"
     >
       <div className="mx-auto w-full max-w-3xl space-y-5">
         {loading ? (

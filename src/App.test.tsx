@@ -1288,25 +1288,22 @@ describe('App Settings and label hierarchy management', () => {
     render(<App />);
     expect(await screen.findByText('File taxes')).toBeInTheDocument();
 
-    // Open context menu -> set due date to Today.
+    // Inline due date picker -> set due date to Today.
     fireEvent.click(
-      screen.getByRole('button', { name: 'Task actions for File taxes' }),
+      screen.getByRole('button', { name: 'Quick due date for File taxes' }),
     );
     fireEvent.change(
-      screen.getByLabelText('Set due date for File taxes'),
+      screen.getByLabelText('Inline due date for File taxes'),
       { target: { value: '2026-12-03' } },
     );
     expect(await screen.findByLabelText('Due 2026-12-03')).toBeInTheDocument();
 
-    // Open context menu -> assign label Work.
+    // Inline label dropdown -> assign label Work.
     fireEvent.click(
-      screen.getByRole('button', { name: 'Task actions for File taxes' }),
-    );
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Set label for File taxes' }),
+      screen.getByRole('button', { name: 'Change label for File taxes' }),
     );
     const rowLabelMenu = screen.getByRole('menu', {
-      name: 'Set label for File taxes options',
+      name: 'Change label for File taxes options',
     });
     fireEvent.click(
       within(rowLabelMenu).getByRole('menuitem', { name: 'Work' }),
@@ -1315,16 +1312,22 @@ describe('App Settings and label hierarchy management', () => {
       await screen.findByRole('heading', { name: 'Work' }),
     ).toBeInTheDocument();
 
-    // Open context menu -> delete entry.
+    // Delete with confirmation (cancel first, then confirm).
+    fireEvent.click(screen.getByRole('button', { name: 'Delete File taxes' }));
     fireEvent.click(
-      screen.getByRole('button', { name: 'Task actions for File taxes' }),
+      screen.getByRole('button', { name: 'Cancel delete File taxes' }),
     );
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    expect(screen.getByText('File taxes')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete File taxes' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Confirm delete File taxes' }),
+    );
     await waitFor(() => {
       expect(screen.queryByText('File taxes')).not.toBeInTheDocument();
     });
 
-    // Navigate to < D - 1 -> context menu button is disabled.
+    // Navigate to < D - 1 -> delete button is disabled.
     fireEvent.change(screen.getByLabelText('Choose ledger date'), {
       target: { value: '2026-11-30' },
     });
@@ -1333,7 +1336,7 @@ describe('App Settings and label hierarchy management', () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole('button', {
-        name: 'Task actions for Locked historical task',
+        name: 'Delete Locked historical task',
       }),
     ).toBeDisabled();
   });
@@ -1823,16 +1826,17 @@ describe('App navigation, Upcoming, All Tasks, and Label views', () => {
       within(allTasksSection).getByText('Archived sprint retro'),
     ).toBeInTheDocument();
 
-    // Delete 'Archived sprint retro' via context menu in All Tasks.
+    // Delete 'Archived sprint retro' with confirmation in All Tasks.
     fireEvent.click(
       within(allTasksSection).getByRole('button', {
-        name: 'Task actions for Archived sprint retro',
+        name: 'Delete Archived sprint retro',
       }),
     );
-    const retroMenu = within(allTasksSection).getByRole('menu', {
-      name: 'Actions for Archived sprint retro',
-    });
-    fireEvent.click(within(retroMenu).getByRole('menuitem', { name: 'Delete' }));
+    fireEvent.click(
+      within(allTasksSection).getByRole('button', {
+        name: 'Confirm delete Archived sprint retro',
+      }),
+    );
     await waitFor(() => {
       expect(
         within(allTasksSection).queryByText('Archived sprint retro'),

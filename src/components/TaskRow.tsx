@@ -20,7 +20,6 @@ interface TaskRowProps {
   canEdit?: boolean;
   showLabelIndicator?: boolean;
   isEditing: boolean;
-  isMenuOpen: boolean;
   isDuePickerOpen: boolean;
   onStartEdit: () => void;
   onCancelEdit: () => void;
@@ -33,8 +32,6 @@ interface TaskRowProps {
   onUpdateDueDate: (dueDate: string | null) => Promise<void> | void;
   onUpdateLabel: (labelId: string | null) => Promise<void> | void;
   onDelete: () => Promise<void> | void;
-  onToggleMenu: () => void;
-  onCloseMenu: () => void;
   onToggleDuePicker: () => void;
   onCloseDuePicker: () => void;
   onOpenSettings?: () => void;
@@ -48,7 +45,6 @@ export function TaskRow({
   canEdit = true,
   showLabelIndicator = true,
   isEditing,
-  isMenuOpen,
   isDuePickerOpen,
   onStartEdit,
   onCancelEdit,
@@ -57,8 +53,6 @@ export function TaskRow({
   onUpdateDueDate,
   onUpdateLabel,
   onDelete,
-  onToggleMenu,
-  onCloseMenu,
   onToggleDuePicker,
   onCloseDuePicker,
   onOpenSettings,
@@ -66,6 +60,7 @@ export function TaskRow({
   const [editingTitle, setEditingTitle] = useState(item.title);
   const [editingDueDate, setEditingDueDate] = useState(item.dueDate ?? '');
   const [editingLabelId, setEditingLabelId] = useState(item.labelId ?? '');
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const clickTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -73,8 +68,15 @@ export function TaskRow({
       setEditingTitle(item.title);
       setEditingDueDate(item.dueDate ?? '');
       setEditingLabelId(item.labelId ?? '');
+      setConfirmingDelete(false);
     }
   }, [isEditing, item.title, item.dueDate, item.labelId]);
+
+  useEffect(() => {
+    if (!canEdit) {
+      setConfirmingDelete(false);
+    }
+  }, [canEdit]);
 
   useEffect(() => {
     return () => {
@@ -120,16 +122,7 @@ export function TaskRow({
     (item.labelId && labelPathById?.get(item.labelId)) || item.labelName;
 
   return (
-    <li
-      className="relative py-2"
-      onContextMenu={(event) => {
-        if (!canEdit) {
-          return;
-        }
-        event.preventDefault();
-        onToggleMenu();
-      }}
-    >
+    <li className="relative py-2">
       {isEditing ? (
         <div className="flex items-center gap-2">
           <input
@@ -311,107 +304,39 @@ export function TaskRow({
               Edit
             </button>
           )}
-          <button
-            type="button"
-            aria-label={`Task actions for ${item.title}`}
-            aria-haspopup="menu"
-            aria-expanded={isMenuOpen}
-            disabled={!canEdit}
-            onClick={onToggleMenu}
-            className="shrink-0 rounded px-1.5 py-0.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            ⋯
-          </button>
-        </div>
-      )}
-
-      {isMenuOpen && canEdit && (
-        <div
-          role="menu"
-          aria-label={`Actions for ${item.title}`}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault();
-              onCloseMenu();
-            }
-          }}
-          className="mt-1.5 ml-6 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 shadow-sm"
-        >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              onCloseMenu();
-              onStartEdit();
-            }}
-            className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
-          >
-            Edit title
-          </button>
-
-          <label className="flex items-center gap-1 text-xs text-slate-600">
-            <span>Due</span>
-            <input
-              type="date"
-              aria-label={`Set due date for ${item.title}`}
-              value={item.dueDate ?? ''}
-              min={today}
-              onChange={(event) =>
-                void onUpdateDueDate(event.target.value || null)
-              }
-              className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs font-mono text-slate-700"
-            />
-          </label>
-
-          {item.dueDate && (
+          {confirmingDelete && canEdit ? (
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                aria-label={`Confirm delete ${item.title}`}
+                onClick={() => {
+                  setConfirmingDelete(false);
+                  void onDelete();
+                }}
+                className="rounded border border-red-300 bg-red-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-red-700"
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                aria-label={`Cancel delete ${item.title}`}
+                onClick={() => setConfirmingDelete(false)}
+                className="rounded border border-slate-200 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
             <button
               type="button"
-              role="menuitem"
-              onClick={() => void onUpdateDueDate(null)}
-              className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50"
+              aria-label={`Delete ${item.title}`}
+              disabled={!canEdit}
+              onClick={() => setConfirmingDelete(true)}
+              className="shrink-0 rounded px-2 py-0.5 text-xs text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Clear due date
+              Delete
             </button>
           )}
-
-          <div className="flex items-center gap-1 text-xs text-slate-600">
-            <span>Label</span>
-            <LabelDropdown
-              labels={labels}
-              value={item.labelId ?? ''}
-              onChange={(val) => void onUpdateLabel(val || null)}
-              ariaLabel={`Set label for ${item.title}`}
-              archivedFallbackName={item.labelName}
-              onOpenSettings={
-                onOpenSettings
-                  ? () => {
-                      onCloseMenu();
-                      onOpenSettings();
-                    }
-                  : undefined
-              }
-            />
-          </div>
-
-          {item.labelId && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => void onUpdateLabel(null)}
-              className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50"
-            >
-              Clear label
-            </button>
-          )}
-
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => void onDelete()}
-            className="rounded border border-red-200 bg-red-50 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
-          >
-            Delete
-          </button>
         </div>
       )}
     </li>

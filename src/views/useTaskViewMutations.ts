@@ -20,13 +20,11 @@ export function useTaskViewMutations({
   onTaskMutated,
 }: UseTaskViewMutationsOptions) {
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
-  const [menuTaskId, setMenuTaskId] = useState<string | null>(null);
   const [duePickerTaskId, setDuePickerTaskId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<AppError | null>(null);
 
   function resetRowState() {
     setEditingTaskId(null);
-    setMenuTaskId(null);
     setDuePickerTaskId(null);
     setActionError(null);
   }
@@ -76,7 +74,6 @@ export function useTaskViewMutations({
     setActionError(null);
     try {
       await updateTaskDueDate(taskId, dueDate);
-      setMenuTaskId(null);
       onTaskMutated?.();
       await onRefresh();
     } catch (err) {
@@ -88,7 +85,6 @@ export function useTaskViewMutations({
     setActionError(null);
     try {
       await updateTaskLabel(taskId, labelId);
-      setMenuTaskId(null);
       onTaskMutated?.();
       await onRefresh();
     } catch (err) {
@@ -100,7 +96,6 @@ export function useTaskViewMutations({
     setActionError(null);
     try {
       await deleteTask(taskId);
-      setMenuTaskId(null);
       onTaskMutated?.();
       await onRefresh();
     } catch (err) {
@@ -111,8 +106,6 @@ export function useTaskViewMutations({
   return {
     editingTaskId,
     setEditingTaskId,
-    menuTaskId,
-    setMenuTaskId,
     duePickerTaskId,
     setDuePickerTaskId,
     actionError,
