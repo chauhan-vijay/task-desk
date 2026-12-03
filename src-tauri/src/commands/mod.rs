@@ -64,11 +64,20 @@ pub fn create_task_for_today(
     state: State<'_, DbState>,
     title: String,
     task_date: Option<String>,
+    label_id: Option<String>,
+    due_date: Option<String>,
 ) -> Result<TaskDayEntryDto, AppError> {
     let mut conn = lock_db(&state)?;
     let today = local_today_date();
     let target = task_date.as_deref().unwrap_or(&today);
-    ledger::create_task_for_date(&mut conn, target, &today, &title)
+    ledger::create_task_for_date(
+        &mut conn,
+        target,
+        &today,
+        &title,
+        label_id.as_deref(),
+        due_date.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -90,6 +99,35 @@ pub fn update_task_entry_title(
     let mut conn = lock_db(&state)?;
     let today = local_today_date();
     ledger::update_task_entry_title(&mut conn, &entry_id, &today, &title)
+}
+
+#[tauri::command]
+pub fn update_task_entry_due_date(
+    state: State<'_, DbState>,
+    entry_id: String,
+    due_date: Option<String>,
+) -> Result<TaskDayEntryDto, AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::update_task_entry_due_date(&mut conn, &entry_id, &today, due_date.as_deref())
+}
+
+#[tauri::command]
+pub fn update_task_entry_label(
+    state: State<'_, DbState>,
+    entry_id: String,
+    label_id: Option<String>,
+) -> Result<TaskDayEntryDto, AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::update_task_entry_label(&mut conn, &entry_id, &today, label_id.as_deref())
+}
+
+#[tauri::command]
+pub fn delete_task_entry(state: State<'_, DbState>, entry_id: String) -> Result<(), AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::delete_task_entry(&mut conn, &entry_id, &today)
 }
 
 #[tauri::command]

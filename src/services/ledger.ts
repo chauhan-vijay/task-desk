@@ -10,8 +10,15 @@ export interface TaskDayEntry {
   titleSnapshot: string;
   labelIdSnapshot?: string | null;
   labelName?: string | null;
+  dueDate?: string | null;
   sortOrder: number;
   carriedFromEntryId?: string | null;
+}
+
+export interface CreateTaskOptions {
+  taskDate?: string;
+  labelId?: string | null;
+  dueDate?: string | null;
 }
 
 export interface CarryForwardPrompt {
@@ -44,15 +51,29 @@ export function getLedgerForDate(date: string): Promise<TodayLedger> {
 
 export function createTaskForToday(
   title: string,
-  taskDate?: string,
+  taskDateOrOptions?: string | CreateTaskOptions,
 ): Promise<TaskDayEntry> {
-  if (taskDate !== undefined) {
-    return invokeIpc<TaskDayEntry>('create_task_for_today', {
-      title,
-      taskDate,
-    });
+  const args: Record<string, unknown> = { title };
+  if (typeof taskDateOrOptions === 'string') {
+    args.taskDate = taskDateOrOptions;
+  } else if (taskDateOrOptions) {
+    if (taskDateOrOptions.taskDate !== undefined) {
+      args.taskDate = taskDateOrOptions.taskDate;
+    }
+    if (
+      taskDateOrOptions.labelId !== undefined &&
+      taskDateOrOptions.labelId !== null
+    ) {
+      args.labelId = taskDateOrOptions.labelId;
+    }
+    if (
+      taskDateOrOptions.dueDate !== undefined &&
+      taskDateOrOptions.dueDate !== null
+    ) {
+      args.dueDate = taskDateOrOptions.dueDate;
+    }
   }
-  return invokeIpc<TaskDayEntry>('create_task_for_today', { title });
+  return invokeIpc<TaskDayEntry>('create_task_for_today', args);
 }
 
 export function toggleTaskEntryCompletion(
@@ -69,6 +90,30 @@ export function updateTaskEntryTitle(
     entryId,
     title,
   });
+}
+
+export function updateTaskEntryDueDate(
+  entryId: string,
+  dueDate: string | null,
+): Promise<TaskDayEntry> {
+  return invokeIpc<TaskDayEntry>('update_task_entry_due_date', {
+    entryId,
+    dueDate,
+  });
+}
+
+export function updateTaskEntryLabel(
+  entryId: string,
+  labelId: string | null,
+): Promise<TaskDayEntry> {
+  return invokeIpc<TaskDayEntry>('update_task_entry_label', {
+    entryId,
+    labelId,
+  });
+}
+
+export function deleteTaskEntry(entryId: string): Promise<void> {
+  return invokeIpc<void>('delete_task_entry', { entryId });
 }
 
 export function confirmCarryForward(): Promise<TodayLedger> {
