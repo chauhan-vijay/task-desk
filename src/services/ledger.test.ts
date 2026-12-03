@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  confirmCarryForward,
   createTaskForToday,
+  dismissCarryForward,
+  getCalendarCounts,
+  getLedgerForDate,
   listTodayTasks,
   toggleTaskEntryCompletion,
+  updateTaskEntryTitle,
 } from './ledger';
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -20,6 +25,8 @@ describe('ledger IPC service', () => {
   it('lists Today tasks via typed IPC wrapper', async () => {
     const payload = {
       date: '2026-12-03',
+      today: '2026-12-03',
+      canEdit: true,
       entries: [
         {
           id: 'entry-1',
@@ -27,9 +34,12 @@ describe('ledger IPC service', () => {
           taskDate: '2026-12-03',
           status: 'open' as const,
           titleSnapshot: 'Draft release notes',
+          labelIdSnapshot: null,
           sortOrder: 0,
+          carriedFromEntryId: null,
         },
       ],
+      carryForwardPrompt: null,
     };
     mockedInvoke.mockResolvedValueOnce(payload);
 
@@ -38,7 +48,24 @@ describe('ledger IPC service', () => {
     expect(result).toEqual(payload);
   });
 
-  it('creates a task for Today via typed IPC wrapper', async () => {
+  it('gets ledger for a target date via typed IPC wrapper', async () => {
+    const payload = {
+      date: '2026-12-02',
+      today: '2026-12-03',
+      canEdit: true,
+      entries: [],
+      carryForwardPrompt: null,
+    };
+    mockedInvoke.mockResolvedValueOnce(payload);
+
+    const result = await getLedgerForDate('2026-12-02');
+    expect(mockedInvoke).toHaveBeenCalledWith('get_ledger_for_date', {
+      date: '2026-12-02',
+    });
+    expect(result).toEqual(payload);
+  });
+
+  it('creates a task for Today (or D-1) via typed IPC wrapper', async () => {
     const created = {
       id: 'entry-2',
       taskId: 'task-2',
@@ -54,9 +81,16 @@ describe('ledger IPC service', () => {
       title: 'Verify migrations',
     });
     expect(result).toEqual(created);
+
+    mockedInvoke.mockResolvedValueOnce({ ...created, taskDate: '2026-12-02' });
+    await createTaskForToday('Yesterday item', '2026-12-02');
+    expect(mockedInvoke).toHaveBeenCalledWith('create_task_for_today', {
+      title: 'Yesterday item',
+      taskDate: '2026-12-02',
+    });
   });
 
-  it('toggles task entry completion via typed IPC wrapper', async () => {
+  it('toggles task entry completion and updates title via typed IPC wrapper', async () => {
     const updated = {
       id: 'entry-2',
       taskId: 'task-2',
@@ -73,6 +107,46 @@ describe('ledger IPC service', () => {
       { entryId: 'entry-2' },
     );
     expect(result).toEqual(updated);
+
+    const renamed = { ...updated, titleSnapshot: 'Renamed task' };
+    mockedInvoke.mockResolvedValueOnce(renamed);
+    const renameResult = await updateTaskEntryTitle('entry-2', 'Renamed task');
+    expect(mockedInvoke).toHaveBeenCalledWith('update_task_entry_title', {
+      entryId: 'entry-2',
+      title: 'Renamed task',
+    });
+    expect(renameResult).toEqual(renamed);
+  });
+
+  it('confirms and dismisses carry-forward and fetches calendar counts', async () => {
+    const confirmedLedger = {
+      date: '2026-12-03',
+      today: '2026-12-03',
+      canEdit: true,
+      entries: [],
+      carryForwardPrompt: null,
+    };
+    mockedInvoke.mockResolvedValueOnce(confirmedLedger);
+    expect(await confirmCarryForward()).toEqual(confirmedLedger);
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      'confirm_carry_forward',
+      undefined,
+    );
+
+    mockedInvoke.mockResolvedValueOnce(confirmedLedger);
+    expect(await dismissCarryForward()).toEqual(confirmedLedger);
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      'dismiss_carry_forward',
+      undefined,
+    );
+
+    const counts = [{ date: '2026-12-03', total: 2, open: 1, completed: 1 }];
+    mockedInvoke.mockResolvedValueOnce(counts);
+    expect(await getCalendarCounts('2026-12-01', '2026-12-07')).toEqual(counts);
+    expect(mockedInvoke).toHaveBeenCalledWith('get_calendar_counts', {
+      startDate: '2026-12-01',
+      endDate: '2026-12-07',
+    });
   });
 
   it('normalizes structured AppError rejections from ledger IPC', async () => {

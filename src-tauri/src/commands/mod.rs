@@ -1,7 +1,7 @@
 use crate::db::DbState;
 use crate::error::AppError;
 use crate::services::ledger::{
-    self, local_today_date, TaskDayEntryDto, TodayLedgerDto,
+    self, local_today_date, CalendarDayCountDto, TaskDayEntryDto, TodayLedgerDto,
 };
 use crate::services::{self, AppHealth, SettingDto};
 use crate::StartupTimer;
@@ -43,19 +43,31 @@ pub fn set_setting(
 
 #[tauri::command]
 pub fn list_today_tasks(state: State<'_, DbState>) -> Result<TodayLedgerDto, AppError> {
-    let conn = lock_db(&state)?;
+    let mut conn = lock_db(&state)?;
     let today = local_today_date();
-    ledger::list_today_entries(&conn, &today)
+    ledger::list_today_entries(&mut conn, &today)
+}
+
+#[tauri::command]
+pub fn get_ledger_for_date(
+    state: State<'_, DbState>,
+    date: String,
+) -> Result<TodayLedgerDto, AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::get_ledger_for_date(&mut conn, &date, &today)
 }
 
 #[tauri::command]
 pub fn create_task_for_today(
     state: State<'_, DbState>,
     title: String,
+    task_date: Option<String>,
 ) -> Result<TaskDayEntryDto, AppError> {
     let mut conn = lock_db(&state)?;
     let today = local_today_date();
-    ledger::create_task_for_date(&mut conn, &today, &title)
+    let target = task_date.as_deref().unwrap_or(&today);
+    ledger::create_task_for_date(&mut conn, target, &today, &title)
 }
 
 #[tauri::command]
@@ -66,4 +78,40 @@ pub fn toggle_task_entry_completion(
     let mut conn = lock_db(&state)?;
     let today = local_today_date();
     ledger::toggle_task_entry_completion(&mut conn, &entry_id, &today)
+}
+
+#[tauri::command]
+pub fn update_task_entry_title(
+    state: State<'_, DbState>,
+    entry_id: String,
+    title: String,
+) -> Result<TaskDayEntryDto, AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::update_task_entry_title(&mut conn, &entry_id, &today, &title)
+}
+
+#[tauri::command]
+pub fn confirm_carry_forward(state: State<'_, DbState>) -> Result<TodayLedgerDto, AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::confirm_carry_forward(&mut conn, &today)
+}
+
+#[tauri::command]
+pub fn dismiss_carry_forward(state: State<'_, DbState>) -> Result<TodayLedgerDto, AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::dismiss_carry_forward(&mut conn, &today)
+}
+
+#[tauri::command]
+pub fn get_calendar_counts(
+    state: State<'_, DbState>,
+    start_date: String,
+    end_date: String,
+) -> Result<Vec<CalendarDayCountDto>, AppError> {
+    let conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::get_calendar_counts(&conn, &start_date, &end_date, &today)
 }
