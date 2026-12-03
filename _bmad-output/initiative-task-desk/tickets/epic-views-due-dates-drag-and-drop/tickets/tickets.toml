@@ -1,0 +1,49 @@
+# Epic 4: Views, Due Dates & Drag-and-Drop
+
+[[entry]]
+id = 1
+type = "story"
+title = "Label-grouped Today, due dates, and task row context menu"
+description = "User views Today grouped by label (hiding empty groups, with virtual No label), optionally sets a due date and label during task creation, and edits title, due date, label, or deletes a task via its single-line row context menu."
+verify = "Automated Rust/IPC and UI tests confirm Today label grouping, due-date persistence, D - 1/Today edit rules, and context-menu mutations; manual check confirms single-line rows remain uncluttered."
+covers = ["R1"]
+after = ["2.2", "3.2"]
+hitl = false
+risk = "medium"
+references = [
+  "epic — _bmad-output/initiative-task-desk/tickets/epic-views-due-dates-drag-and-drop/epic-views-due-dates-drag-and-drop.md",
+  "architecture — _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md (AD-1, AD-2)",
+]
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Upcoming, All Tasks, and Label views with app navigation"
+description = "User navigates between Today, Upcoming (next 30 days), All Tasks (Incomplete / Completed / All), and Label view (direct tasks separated from child-label groups), with single-line rows showing optional label indicators outside label-grouped views."
+verify = "Automated Rust/IPC and UI tests confirm Upcoming 30-day window, All Tasks filter states, Label view direct vs. child-label separation, and view state consistency; manual check confirms navigation across all four views."
+covers = ["R2"]
+after = [1]
+hitl = false
+risk = "medium"
+references = [
+  "epic — _bmad-output/initiative-task-desk/tickets/epic-views-due-dates-drag-and-drop/epic-views-due-dates-drag-and-drop.md",
+  "architecture — _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md (AD-1, AD-2)",
+]
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Persistent drag-and-drop task and label ordering"
+description = "User drags tasks via a hover handle to reorder within a label group or move between label groups, and drags labels in Settings to reorder them, persisting sort_order in SQLite across restarts."
+verify = "Automated Rust/IPC and UI tests confirm task reorder, cross-label move with snapshot integrity, and label reorder persistence; manual check confirms drag-and-drop across restarts."
+covers = ["R3"]
+after = [2]
+hitl = false
+risk = "medium"
+references = [
+  "epic — _bmad-output/initiative-task-desk/tickets/epic-views-due-dates-drag-and-drop/epic-views-due-dates-drag-and-drop.md",
+  "architecture — _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md (AD-1)",
+]
+refine = true

@@ -7,10 +7,12 @@ covers:
 sources:
   - _bmad-output/initiative-task-desk/initiative-task-desk.md
   - _bmad-output/prd-task-desk/prd-task-desk.md
+  - _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md
 companions:
   - _bmad-output/prd-task-desk/prd-task-desk.md
+  - _bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md
 after: []
-refined: false
+refined: true
 risk: medium
 ---
 
@@ -23,6 +25,19 @@ Delivers the label-grouped Today dashboard (hiding empty groups), **Upcoming** (
 ## Outcome
 
 User navigates all four task views, manages due dates and single-line edits, and persists drag-and-drop ordering.
+
+## Requirements
+
+- R1: Group the **Today** dashboard by label (plus virtual **No label**, hiding empty groups), support optional due dates (`YYYY-MM-DD`, `AD-2`) and label assignment on task creation, and provide single-line task rows with a context menu (edit title, change due date, change label, delete) (`OKR-2`, `INV-4`).
+- R2: Provide **Upcoming** (next 30 days by due date), **All Tasks** (`Incomplete` / `Completed` / `All`), and **Label view** (separating direct tasks from child-label groups) with app navigation and optional label indicators outside label-grouped views (`OKR-3`, `AD-1`, `INV-5`).
+- R3: Persist drag-and-drop ordering in SQLite for tasks reordered within a label group, tasks dragged between label groups (updating current-day snapshots per `INV-1`), and labels reordered in **Settings**.
+
+## Constraints
+
+- C1 (INV-1, AD-3): **Historical immutability** — Never rewrite past `task_day_entries` snapshots on dates `< Today`; permit task edits only on Today and `D - 1`.
+- C2 (AD-2): **Local calendar keying** — Represent and store `due_date` and `task_date` exclusively as local calendar `YYYY-MM-DD` `TEXT`, never UTC timestamps.
+- C3 (INV-4): **Single-label constraint** — Each task has zero or one label (virtual **No label** when unset); UI and copy always use `"labels"`, never `"tags"`.
+- C4 (INV-5, AD-1): **Service-layer DB boundary** — All SQLite queries, view projections, and reordering transactions live in Rust behind typed `src/services/` IPC wrappers.
 
 ## Done when
 
@@ -38,3 +53,9 @@ User navigates all four task views, manages due dates and single-line edits, and
 
 - parent — [_bmad-output/initiative-task-desk/initiative-task-desk.md](file:///home/vijay/repos/task-desk/_bmad-output/initiative-task-desk/initiative-task-desk.md), section Requirements (`R4`)
 - prd — [_bmad-output/prd-task-desk/prd-task-desk.md](file:///home/vijay/repos/task-desk/_bmad-output/prd-task-desk/prd-task-desk.md), section Epic map (`E04`)
+- architecture — [_bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md](file:///home/vijay/repos/task-desk/_bmad-output/initiative-task-desk/arch-spine-task-desk/arch-spine-task-desk.md), sections Invariants and decisions (`AD-1`, `AD-2`), Capability map
+
+## Notes
+
+- Decision (2026-12-03): Personal/hobby stakes and parent PRD + Architecture Spine settle E04 behavior; skipped `prd-epic` and unprompted specialist offers.
+- Decision (2026-12-03): Sequenced E04 into 3 vertical stories in one shared views/ledger/labels lane (`1 -> 2 -> 3`): Today grouping + due dates + context menu, Upcoming/All Tasks/Label views + nav, then persistent drag-and-drop.
