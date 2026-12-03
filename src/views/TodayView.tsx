@@ -437,6 +437,14 @@ export function TodayView({ initialLedger }: TodayViewProps) {
                         {entry.titleSnapshot}
                       </span>
                     </label>
+                    {entry.labelName && (
+                      <span
+                        className="shrink-0 rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600"
+                        aria-label={`Label: ${entry.labelName}`}
+                      >
+                        {entry.labelName}
+                      </span>
+                    )}
                     {canEdit && (
                       <button
                         type="button"

@@ -4,10 +4,13 @@ import type { AppError } from '../services/ipc';
 import { normalizeIpcError } from '../services/ipc';
 import type { Label } from '../services/labels';
 import {
+  archiveLabel,
   createLabel,
+  listArchivedLabels,
   listLabels,
   renameLabel,
   reparentLabel,
+  restoreLabel,
 } from '../services/labels';
 
 interface LabelTreeNode {
@@ -36,6 +39,8 @@ function buildLabelTree(labels: Label[]): LabelTreeNode[] {
 
 export function SettingsView() {
   const [labels, setLabels] = useState<Label[]>([]);
+  const [archivedLabels, setArchivedLabels] = useState<Label[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<AppError | null>(null);
   const [newName, setNewName] = useState('');
@@ -50,9 +55,13 @@ export function SettingsView() {
 
     async function load() {
       try {
-        const loaded = await listLabels();
+        const [loaded, loadedArchived] = await Promise.all([
+          listLabels(),
+          listArchivedLabels(),
+        ]);
         if (!cancelled) {
           setLabels(loaded);
+          setArchivedLabels(loadedArchived);
           setError(null);
         }
       } catch (err) {
@@ -73,6 +82,17 @@ export function SettingsView() {
   }, []);
 
   const tree = useMemo(() => buildLabelTree(labels), [labels]);
+  const archivedTree = useMemo(
+    () =>
+      buildLabelTree(
+        [...archivedLabels].sort((a, b) => a.sortOrder - b.sortOrder),
+      ),
+    [archivedLabels],
+  );
+  const activeLabelsById = useMemo(
+    () => new Map(labels.map((label) => [label.id, label])),
+    [labels],
+  );
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -166,6 +186,92 @@ export function SettingsView() {
     }
   }
 
+  async function handleArchive(labelId: string) {
+    setError(null);
+    try {
+      const archived = await archiveLabel(labelId);
+
+      // Collect target label and all active descendants to mirror Rust cascading archive.
+      const archivedIds = new Set<string>([archived.id]);
+      const queue = [archived.id];
+      while (queue.length > 0) {
+        const currentId = queue.shift()!;
+        for (const item of labels) {
+          if (item.parentId === currentId && !archivedIds.has(item.id)) {
+            archivedIds.add(item.id);
+            queue.push(item.id);
+          }
+        }
+      }
+
+      const newlyArchived = labels
+        .filter((item) => archivedIds.has(item.id))
+        .map((item) => ({ ...item, archivedAt: archived.archivedAt }));
+
+      setLabels((prev) => prev.filter((item) => !archivedIds.has(item.id)));
+      setArchivedLabels((prev) => [...newlyArchived, ...prev]);
+      if (archivedIds.has(newParentId)) {
+        setNewParentId('');
+      }
+      if (editingId && archivedIds.has(editingId)) {
+        setEditingId(null);
+        setEditingName('');
+      }
+    } catch (err) {
+      setError(normalizeIpcError(err));
+    }
+  }
+
+  async function handleRestore(labelId: string) {
+    setError(null);
+    try {
+      const restored = await restoreLabel(labelId);
+
+      // Collect target label, archived ancestors, and archived descendants to mirror Rust restore.
+      const restoredIds = new Set<string>([restored.id]);
+      let currentParentId = restored.parentId;
+      while (currentParentId) {
+        if (restoredIds.has(currentParentId)) {
+          break;
+        }
+        const parent = archivedLabels.find(
+          (item) => item.id === currentParentId,
+        );
+        if (!parent) {
+          break;
+        }
+        restoredIds.add(parent.id);
+        currentParentId = parent.parentId;
+      }
+
+      const queue = [restored.id];
+      while (queue.length > 0) {
+        const currentId = queue.shift()!;
+        for (const item of archivedLabels) {
+          if (item.parentId === currentId && !restoredIds.has(item.id)) {
+            restoredIds.add(item.id);
+            queue.push(item.id);
+          }
+        }
+      }
+
+      const newlyRestored = archivedLabels
+        .filter((item) => restoredIds.has(item.id))
+        .map((item) =>
+          item.id === restored.id ? restored : { ...item, archivedAt: null },
+        );
+
+      setArchivedLabels((prev) =>
+        prev.filter((item) => !restoredIds.has(item.id)),
+      );
+      setLabels((prev) =>
+        [...prev, ...newlyRestored].sort((a, b) => a.sortOrder - b.sortOrder),
+      );
+    } catch (err) {
+      setError(normalizeIpcError(err));
+    }
+  }
+
   function renderNode(node: LabelTreeNode, depth: number) {
     const { label, children } = node;
     const isEditing = editingId === label.id;
@@ -253,6 +359,14 @@ export function SettingsView() {
               >
                 Rename
               </button>
+              <button
+                type="button"
+                aria-label={`Archive ${label.name}`}
+                onClick={() => void handleArchive(label.id)}
+                className="rounded border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Archive
+              </button>
             </div>
           )}
         </div>
@@ -260,6 +374,60 @@ export function SettingsView() {
         {children.length > 0 && (
           <ul className="space-y-1.5">
             {children.map((child) => renderNode(child, depth + 1))}
+          </ul>
+        )}
+      </li>
+    );
+  }
+
+  function renderArchivedNode(node: LabelTreeNode, depth: number) {
+    const { label, children } = node;
+    const indentPx = Math.min(depth, 5) * 20;
+    const activeParent =
+      depth === 0 && label.parentId
+        ? activeLabelsById.get(label.parentId)
+        : undefined;
+
+    return (
+      <li key={label.id} className="space-y-1.5">
+        <div
+          className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
+          style={{ marginLeft: `${indentPx}px` }}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {depth > 0 && (
+              <span className="text-xs text-slate-400" aria-hidden="true">
+                ↳
+              </span>
+            )}
+            <span
+              className={
+                depth === 0
+                  ? 'truncate text-sm font-semibold text-slate-700'
+                  : 'truncate text-sm font-medium text-slate-600'
+              }
+            >
+              {label.name}
+            </span>
+            {activeParent && (
+              <span className="shrink-0 text-xs text-slate-400">
+                in {activeParent.name}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label={`Restore ${label.name}`}
+            onClick={() => void handleRestore(label.id)}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            Restore
+          </button>
+        </div>
+
+        {children.length > 0 && (
+          <ul className="space-y-1.5">
+            {children.map((child) => renderArchivedNode(child, depth + 1))}
           </ul>
         )}
       </li>
@@ -321,14 +489,44 @@ export function SettingsView() {
         <p className="text-sm text-slate-500" role="status">
           Loading labels…
         </p>
-      ) : tree.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-slate-500">
-          No labels yet. Create your first label above.
-        </p>
       ) : (
-        <ul className="space-y-2" aria-label="Labels hierarchy">
-          {tree.map((node) => renderNode(node, 0))}
-        </ul>
+        <>
+          {tree.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-slate-500">
+              No labels yet. Create your first label above.
+            </p>
+          ) : (
+            <ul className="space-y-2" aria-label="Labels hierarchy">
+              {tree.map((node) => renderNode(node, 0))}
+            </ul>
+          )}
+
+          <div className="border-t border-slate-200 pt-4">
+            <button
+              type="button"
+              aria-expanded={showArchived}
+              onClick={() => setShowArchived((prev) => !prev)}
+              className="flex items-center gap-2 text-sm font-medium text-slate-700 hover:text-slate-900"
+            >
+              <span aria-hidden="true">{showArchived ? '▾' : '▸'}</span>
+              <span>Archived labels ({archivedLabels.length})</span>
+            </button>
+
+            {showArchived && (
+              <div className="mt-3">
+                {archivedLabels.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-slate-200 p-3 text-center text-xs text-slate-500">
+                    No archived labels.
+                  </p>
+                ) : (
+                  <ul className="space-y-2" aria-label="Archived labels">
+                    {archivedTree.map((node) => renderArchivedNode(node, 0))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        </>
       )}
     </div>
   );

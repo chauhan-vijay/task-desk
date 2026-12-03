@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  archiveLabel,
   createLabel,
+  listArchivedLabels,
   listLabels,
   renameLabel,
   reparentLabel,
+  resolveLabelDisplayName,
+  restoreLabel,
 } from './labels';
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -101,5 +105,40 @@ describe('labels IPC service', () => {
       code: 'VALIDATION_ERROR',
       message: 'Cannot nest a label under itself or one of its descendants',
     });
+  });
+
+  it('lists archived labels, archives, and restores labels via typed IPC wrappers', async () => {
+    const archived = {
+      id: 'lbl-1',
+      name: 'Work',
+      parentId: null,
+      sortOrder: 0,
+      createdAt: '2026-12-03T10:00:00Z',
+      archivedAt: '2026-12-03T12:00:00Z',
+    };
+    mockedInvoke.mockResolvedValueOnce(archived);
+
+    const archiveResult = await archiveLabel('lbl-1');
+    expect(mockedInvoke).toHaveBeenCalledWith('archive_label', { id: 'lbl-1' });
+    expect(archiveResult).toEqual(archived);
+
+    mockedInvoke.mockResolvedValueOnce([archived]);
+    const archivedList = await listArchivedLabels();
+    expect(mockedInvoke).toHaveBeenCalledWith('list_archived_labels', undefined);
+    expect(archivedList).toEqual([archived]);
+
+    const restored = { ...archived, archivedAt: null };
+    mockedInvoke.mockResolvedValueOnce(restored);
+    const restoreResult = await restoreLabel('lbl-1');
+    expect(mockedInvoke).toHaveBeenCalledWith('restore_label', { id: 'lbl-1' });
+    expect(restoreResult).toEqual(restored);
+  });
+
+  it('maps unset or blank label names to virtual "No label"', () => {
+    expect(resolveLabelDisplayName(null)).toBe('No label');
+    expect(resolveLabelDisplayName(undefined)).toBe('No label');
+    expect(resolveLabelDisplayName('')).toBe('No label');
+    expect(resolveLabelDisplayName('   ')).toBe('No label');
+    expect(resolveLabelDisplayName('  Client Work  ')).toBe('Client Work');
   });
 });

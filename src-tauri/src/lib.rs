@@ -79,9 +79,12 @@ pub fn run_with_start_time(start: Instant) {
             commands::dismiss_carry_forward,
             commands::get_calendar_counts,
             commands::list_labels,
+            commands::list_archived_labels,
             commands::create_label,
             commands::rename_label,
             commands::reparent_label,
+            commands::archive_label,
+            commands::restore_label,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Task Desk application");
