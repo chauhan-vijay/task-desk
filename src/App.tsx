@@ -5,6 +5,7 @@ import type { TodayLedger } from './services/ledger';
 import { listTodayTasks } from './services/ledger';
 import type { AppHealth } from './services/system';
 import { getAppHealth } from './services/system';
+import { SettingsView } from './views/SettingsView';
 import { TodayView } from './views/TodayView';
 
 function getLocalTodayString(): string {
@@ -20,6 +21,7 @@ export function App() {
   const [ledger, setLedger] = useState<TodayLedger | null>(null);
   const [error, setError] = useState<AppError | null>(null);
   const [loading, setLoading] = useState(true);
+  const [activeView, setActiveView] = useState<'today' | 'settings'>('today');
   const lastLocalDateRef = useRef<string>(getLocalTodayString());
 
   useEffect(() => {
@@ -104,11 +106,41 @@ export function App() {
               Local-first desktop workspace
             </p>
           </div>
-          {health && (
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
-              Offline · {health.startupMs} ms
-            </span>
-          )}
+          <div className="flex items-center gap-3">
+            <nav aria-label="Views" role="tablist" className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+              <button
+                type="button"
+                role="tab"
+                onClick={() => setActiveView('today')}
+                aria-selected={activeView === 'today'}
+                className={
+                  activeView === 'today'
+                    ? 'rounded-md bg-white px-2.5 py-1 text-xs font-medium text-slate-900 shadow-xs'
+                    : 'rounded-md px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900'
+                }
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                role="tab"
+                onClick={() => setActiveView('settings')}
+                aria-selected={activeView === 'settings'}
+                className={
+                  activeView === 'settings'
+                    ? 'rounded-md bg-white px-2.5 py-1 text-xs font-medium text-slate-900 shadow-xs'
+                    : 'rounded-md px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900'
+                }
+              >
+                Settings
+              </button>
+            </nav>
+            {health && (
+              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
+                Offline · {health.startupMs} ms
+              </span>
+            )}
+          </div>
         </header>
 
         <div className="mt-5">
@@ -129,7 +161,12 @@ export function App() {
           )}
 
           {!loading && !error && health && ledger && (
-            <TodayView initialLedger={ledger} />
+            <>
+              <div hidden={activeView !== 'today'}>
+                <TodayView initialLedger={ledger} />
+              </div>
+              {activeView === 'settings' && <SettingsView />}
+            </>
           )}
         </div>
       </section>

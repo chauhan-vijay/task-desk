@@ -12,6 +12,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0002_tasks_ledger",
         include_str!("migrations/0002_tasks_ledger.sql"),
     ),
+    (
+        3,
+        "0003_labels",
+        include_str!("migrations/0003_labels.sql"),
+    ),
 ];
 
 /// Shared SQLite connection state managed by Tauri.
@@ -126,7 +131,7 @@ mod tests {
             .expect("query foreign_keys");
         assert_eq!(foreign_keys, 1);
 
-        for table in ["settings", "tasks", "task_day_entries"] {
+        for table in ["settings", "tasks", "task_day_entries", "labels"] {
             let exists: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",

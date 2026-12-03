@@ -1,0 +1,335 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { FormEvent, KeyboardEvent } from 'react';
+import type { AppError } from '../services/ipc';
+import { normalizeIpcError } from '../services/ipc';
+import type { Label } from '../services/labels';
+import {
+  createLabel,
+  listLabels,
+  renameLabel,
+  reparentLabel,
+} from '../services/labels';
+
+interface LabelTreeNode {
+  label: Label;
+  children: LabelTreeNode[];
+}
+
+function buildLabelTree(labels: Label[]): LabelTreeNode[] {
+  const byId = new Map<string, LabelTreeNode>();
+  for (const label of labels) {
+    byId.set(label.id, { label, children: [] });
+  }
+
+  const roots: LabelTreeNode[] = [];
+  for (const label of labels) {
+    const node = byId.get(label.id)!;
+    if (label.parentId && byId.has(label.parentId)) {
+      byId.get(label.parentId)!.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  return roots;
+}
+
+export function SettingsView() {
+  const [labels, setLabels] = useState<Label[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<AppError | null>(null);
+  const [newName, setNewName] = useState('');
+  const [newParentId, setNewParentId] = useState<string>('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function load() {
+      try {
+        const loaded = await listLabels();
+        if (!cancelled) {
+          setLabels(loaded);
+          setError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(normalizeIpcError(err));
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const tree = useMemo(() => buildLabelTree(labels), [labels]);
+
+  async function handleCreate(e: FormEvent) {
+    e.preventDefault();
+    if (submitting) {
+      return;
+    }
+
+    const trimmed = newName.trim();
+    if (!trimmed) {
+      setError({
+        code: 'VALIDATION_ERROR',
+        message: 'Label name must not be empty',
+      });
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+
+    try {
+      const created = await createLabel(
+        trimmed,
+        newParentId ? newParentId : null,
+      );
+      setLabels((prev) => [...prev, created]);
+      setNewName('');
+      setNewParentId('');
+    } catch (err) {
+      setError(normalizeIpcError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function startRename(label: Label) {
+    setEditingId(label.id);
+    setEditingName(label.name);
+    setError(null);
+  }
+
+  async function commitRename(labelId: string) {
+    const trimmed = editingName.trim();
+    if (!trimmed) {
+      setError({
+        code: 'VALIDATION_ERROR',
+        message: 'Label name must not be empty',
+      });
+      return;
+    }
+
+    setError(null);
+    try {
+      const updated = await renameLabel(labelId, trimmed);
+      setLabels((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setEditingId(null);
+      setEditingName('');
+    } catch (err) {
+      setError(normalizeIpcError(err));
+    }
+  }
+
+  function handleRenameKeyDown(
+    e: KeyboardEvent<HTMLInputElement>,
+    labelId: string,
+  ) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void commitRename(labelId);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setEditingId(null);
+      setEditingName('');
+      setError(null);
+    }
+  }
+
+  async function handleReparent(labelId: string, parentValue: string) {
+    setError(null);
+    try {
+      const updated = await reparentLabel(
+        labelId,
+        parentValue ? parentValue : null,
+      );
+      setLabels((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+    } catch (err) {
+      setError(normalizeIpcError(err));
+    }
+  }
+
+  function renderNode(node: LabelTreeNode, depth: number) {
+    const { label, children } = node;
+    const isEditing = editingId === label.id;
+    const indentPx = Math.min(depth, 5) * 20;
+
+    return (
+      <li key={label.id} className="space-y-1.5">
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2"
+          style={{ marginLeft: `${indentPx}px` }}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {depth > 0 && (
+              <span className="text-xs text-slate-400" aria-hidden="true">
+                ↳
+              </span>
+            )}
+            {isEditing ? (
+              <div className="flex flex-1 items-center gap-1.5">
+                <input
+                  type="text"
+                  value={editingName}
+                  onChange={(e) => setEditingName(e.target.value)}
+                  onKeyDown={(e) => handleRenameKeyDown(e, label.id)}
+                  aria-label={`Edit name for ${label.name}`}
+                  className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-sm text-slate-900 focus:border-slate-500 focus:outline-none"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={() => void commitRename(label.id)}
+                  className="rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingId(null);
+                    setEditingName('');
+                  }}
+                  className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <span
+                className={
+                  depth === 0
+                    ? 'truncate text-sm font-semibold text-slate-900'
+                    : 'truncate text-sm font-medium text-slate-700'
+                }
+              >
+                {label.name}
+              </span>
+            )}
+          </div>
+
+          {!isEditing && (
+            <div className="flex items-center gap-2">
+              <label className="sr-only" htmlFor={`parent-select-${label.id}`}>
+                Parent for {label.name}
+              </label>
+              <select
+                id={`parent-select-${label.id}`}
+                aria-label={`Parent for ${label.name}`}
+                value={label.parentId ?? ''}
+                onChange={(e) => void handleReparent(label.id, e.target.value)}
+                className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700 focus:border-slate-400 focus:outline-none"
+              >
+                <option value="">Root (no parent)</option>
+                {labels
+                  .filter((candidate) => candidate.id !== label.id)
+                  .map((candidate) => (
+                    <option key={candidate.id} value={candidate.id}>
+                      {candidate.name}
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => startRename(label)}
+                className="rounded border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Rename
+              </button>
+            </div>
+          )}
+        </div>
+
+        {children.length > 0 && (
+          <ul className="space-y-1.5">
+            {children.map((child) => renderNode(child, depth + 1))}
+          </ul>
+        )}
+      </li>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h2 className="text-base font-semibold text-slate-900">Labels</h2>
+        <p className="mt-1 text-xs text-slate-500">
+          Organize tasks with nested labels. Tasks without an assigned label
+          appear under the virtual <strong className="font-medium text-slate-700">No label</strong>{' '}
+          grouping automatically.
+        </p>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+        >
+          <span className="font-semibold">{error.code}:</span> {error.message}
+        </div>
+      )}
+
+      <form onSubmit={(e) => void handleCreate(e)} className="flex flex-wrap gap-2">
+        <input
+          type="text"
+          value={newName}
+          onChange={(e) => setNewName(e.target.value)}
+          placeholder="New label name…"
+          aria-label="New label name"
+          className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
+        />
+        <select
+          value={newParentId}
+          onChange={(e) => setNewParentId(e.target.value)}
+          aria-label="Parent label"
+          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 focus:border-slate-500 focus:outline-none"
+        >
+          <option value="">Root (no parent)</option>
+          {labels.map((label) => (
+            <option key={label.id} value={label.id}>
+              {label.name}
+            </option>
+          ))}
+        </select>
+        <button
+          type="submit"
+          disabled={submitting}
+          className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+        >
+          Add label
+        </button>
+      </form>
+
+      {loading ? (
+        <p className="text-sm text-slate-500" role="status">
+          Loading labels…
+        </p>
+      ) : tree.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-slate-500">
+          No labels yet. Create your first label above.
+        </p>
+      ) : (
+        <ul className="space-y-2" aria-label="Labels hierarchy">
+          {tree.map((node) => renderNode(node, 0))}
+        </ul>
+      )}
+    </div>
+  );
+}
