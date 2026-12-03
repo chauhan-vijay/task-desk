@@ -1,5 +1,6 @@
 use crate::db::DbState;
 use crate::error::AppError;
+use crate::services::labels::{self, LabelDto};
 use crate::services::ledger::{
     self, local_today_date, CalendarDayCountDto, TaskDayEntryDto, TodayLedgerDto,
 };
@@ -114,4 +115,40 @@ pub fn get_calendar_counts(
     let conn = lock_db(&state)?;
     let today = local_today_date();
     ledger::get_calendar_counts(&conn, &start_date, &end_date, &today)
+}
+
+#[tauri::command]
+pub fn list_labels(state: State<'_, DbState>) -> Result<Vec<LabelDto>, AppError> {
+    let conn = lock_db(&state)?;
+    labels::list_labels(&conn)
+}
+
+#[tauri::command]
+pub fn create_label(
+    state: State<'_, DbState>,
+    name: String,
+    parent_id: Option<String>,
+) -> Result<LabelDto, AppError> {
+    let conn = lock_db(&state)?;
+    labels::create_label(&conn, &name, parent_id.as_deref())
+}
+
+#[tauri::command]
+pub fn rename_label(
+    state: State<'_, DbState>,
+    id: String,
+    name: String,
+) -> Result<LabelDto, AppError> {
+    let conn = lock_db(&state)?;
+    labels::rename_label(&conn, &id, &name)
+}
+
+#[tauri::command]
+pub fn reparent_label(
+    state: State<'_, DbState>,
+    id: String,
+    parent_id: Option<String>,
+) -> Result<LabelDto, AppError> {
+    let conn = lock_db(&state)?;
+    labels::reparent_label(&conn, &id, parent_id.as_deref())
 }
