@@ -163,6 +163,7 @@ export function TaskRow({
             type="date"
             aria-label="Edit task due date"
             value={editingDueDate}
+            min={today}
             onChange={(event) => setEditingDueDate(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
@@ -354,6 +355,7 @@ export function TaskRow({
               type="date"
               aria-label={`Set due date for ${item.title}`}
               value={item.dueDate ?? ''}
+              min={today}
               onChange={(event) =>
                 void onUpdateDueDate(event.target.value || null)
               }

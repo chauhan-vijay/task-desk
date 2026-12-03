@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { TaskRow } from '../components/TaskRow';
+import { TaskList } from '../components/TaskList';
 import type { AppError } from '../services/ipc';
 import { normalizeIpcError } from '../services/ipc';
 import type { Label } from '../services/labels';
@@ -87,49 +87,42 @@ export function LabelView({
 
   function renderTaskList(tasks: TaskItem[]) {
     return (
-      <ul className="divide-y divide-slate-100">
-        {tasks.map((task) => (
-          <TaskRow
-            key={task.id}
-            item={{
-              id: task.id,
-              title: task.title,
-              isCompleted: task.isCompleted,
-              dueDate: task.dueDate,
-              labelId: task.labelId,
-              labelName: task.labelName,
-            }}
-            labels={labels}
-            today={today}
-            canEdit
-            showLabelIndicator={false}
-            isEditing={editingTaskId === task.id}
-            isMenuOpen={menuTaskId === task.id}
-            isDuePickerOpen={duePickerTaskId === task.id}
-            onStartEdit={() => {
-              setEditingTaskId(task.id);
-              setActionError(null);
-            }}
-            onCancelEdit={() => setEditingTaskId(null)}
-            onSaveEdit={(next) => handleSaveEdit(task, next)}
-            onToggleCompletion={() => handleToggleCompletion(task.id)}
-            onUpdateDueDate={(dueDate) => handleUpdateDueDate(task.id, dueDate)}
-            onUpdateLabel={(nextLabelId) =>
-              handleUpdateLabel(task.id, nextLabelId)
-            }
-            onDelete={() => handleDelete(task.id)}
-            onToggleMenu={() =>
-              setMenuTaskId((prev) => (prev === task.id ? null : task.id))
-            }
-            onCloseMenu={() => setMenuTaskId(null)}
-            onToggleDuePicker={() =>
-              setDuePickerTaskId((prev) => (prev === task.id ? null : task.id))
-            }
-            onCloseDuePicker={() => setDuePickerTaskId(null)}
-            onOpenSettings={onOpenSettings}
-          />
-        ))}
-      </ul>
+      <TaskList
+        items={tasks}
+        labels={labels}
+        today={today}
+        canEdit
+        showLabelIndicator={false}
+        editingId={editingTaskId}
+        menuId={menuTaskId}
+        duePickerId={duePickerTaskId}
+        onStartEdit={(item) => {
+          setEditingTaskId(item.id);
+          setActionError(null);
+        }}
+        onCancelEdit={() => setEditingTaskId(null)}
+        onSaveEdit={(item, next) => {
+          const target = tasks.find((t) => t.id === item.id);
+          if (target) {
+            return handleSaveEdit(target, next);
+          }
+        }}
+        onToggleCompletion={(id) => handleToggleCompletion(id)}
+        onUpdateDueDate={(id, dueDate) => handleUpdateDueDate(id, dueDate)}
+        onUpdateLabel={(id, nextLabelId) =>
+          handleUpdateLabel(id, nextLabelId)
+        }
+        onDelete={(id) => handleDelete(id)}
+        onToggleMenu={(id) =>
+          setMenuTaskId((prev) => (prev === id ? null : id))
+        }
+        onCloseMenu={() => setMenuTaskId(null)}
+        onToggleDuePicker={(id) =>
+          setDuePickerTaskId((prev) => (prev === id ? null : id))
+        }
+        onCloseDuePicker={() => setDuePickerTaskId(null)}
+        onOpenSettings={onOpenSettings}
+      />
     );
   }
 

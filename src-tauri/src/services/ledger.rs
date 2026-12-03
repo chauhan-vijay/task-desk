@@ -339,7 +339,10 @@ pub fn get_ledger_for_date(
         None
     };
 
-    let entries = query_entries_for_date(conn, &target_str)?;
+    let mut entries = query_entries_for_date(conn, &target_str)?;
+    if target_parsed >= today_parsed {
+        entries.retain(|e| e.due_date.as_deref().is_none_or(|d| d <= today_str.as_str()));
+    }
 
     Ok(TodayLedgerDto {
         date: target_str,
@@ -368,7 +371,8 @@ pub fn confirm_carry_forward(
         tx.commit()?;
     }
 
-    let entries = query_entries_for_date(conn, &today_str)?;
+    let mut entries = query_entries_for_date(conn, &today_str)?;
+    entries.retain(|e| e.due_date.as_deref().is_none_or(|d| d <= today_str.as_str()));
     Ok(TodayLedgerDto {
         date: today_str.clone(),
         today: today_str,
@@ -392,7 +396,8 @@ pub fn dismiss_carry_forward(
         [&today_str],
     )?;
 
-    let entries = query_entries_for_date(conn, &today_str)?;
+    let mut entries = query_entries_for_date(conn, &today_str)?;
+    entries.retain(|e| e.due_date.as_deref().is_none_or(|d| d <= today_str.as_str()));
     Ok(TodayLedgerDto {
         date: today_str.clone(),
         today: today_str,
@@ -510,9 +515,19 @@ fn should_propagate_to_task(
     Ok(!has_today_entry)
 }
 
-fn normalize_optional_due_date(due_date: Option<&str>) -> Result<Option<String>, AppError> {
+fn normalize_optional_due_date(
+    due_date: Option<&str>,
+    today: &str,
+) -> Result<Option<String>, AppError> {
+    let today_parsed = parse_local_date(today)?;
     match due_date.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Ok(Some(parse_local_date(raw)?.format("%Y-%m-%d").to_string())),
+        Some(raw) => {
+            let parsed = parse_local_date(raw)?;
+            if parsed < today_parsed {
+                return Err(AppError::validation("Due date cannot be in the past"));
+            }
+            Ok(Some(parsed.format("%Y-%m-%d").to_string()))
+        }
         None => Ok(None),
     }
 }
@@ -555,7 +570,7 @@ pub fn create_task_for_date(
     }
 
     let (resolved_label_id, resolved_label_name) = resolve_optional_active_label(conn, label_id)?;
-    let resolved_due_date = normalize_optional_due_date(due_date)?;
+    let resolved_due_date = normalize_optional_due_date(due_date, today)?;
 
     let task_id = Uuid::new_v4().to_string();
     let entry_id = Uuid::new_v4().to_string();
@@ -720,7 +735,7 @@ pub fn update_task_entry_due_date(
     due_date: Option<&str>,
 ) -> Result<TaskDayEntryDto, AppError> {
     let today_parsed = parse_local_date(today)?;
-    let resolved_due_date = normalize_optional_due_date(due_date)?;
+    let resolved_due_date = normalize_optional_due_date(due_date, today)?;
 
     let tx = conn.transaction()?;
     let (trimmed_id, row) = fetch_editable_entry(&tx, entry_id, today_parsed, "edit")?;
@@ -985,7 +1000,7 @@ pub fn list_upcoming_tasks(conn: &Connection, today: &str) -> Result<Vec<TaskIte
          WHERE t.deleted_at IS NULL
            AND t.resolved_at IS NULL
            AND t.due_date IS NOT NULL
-           AND t.due_date >= ?1
+           AND t.due_date > ?1
            AND t.due_date <= ?2
          ORDER BY t.due_date ASC, t.sort_order ASC, t.created_at ASC",
     )?;
@@ -1170,7 +1185,7 @@ pub fn update_task_due_date(
     due_date: Option<&str>,
 ) -> Result<TaskItemDto, AppError> {
     let _ = parse_local_date(today)?;
-    let resolved_due_date = normalize_optional_due_date(due_date)?;
+    let resolved_due_date = normalize_optional_due_date(due_date, today)?;
 
     let tx = conn.transaction()?;
     let mut task = fetch_active_task(&tx, task_id)?;
@@ -1630,7 +1645,24 @@ mod tests {
             crate::services::labels::create_label(&conn, "Old", None).expect("archived");
         crate::services::labels::archive_label(&conn, &archived.id).expect("archive");
 
-        let created = create_task_for_date(
+        let created_today = create_task_for_date(
+            &mut conn,
+            "2026-12-03",
+            "2026-12-03",
+            "Due today task",
+            Some(&work.id),
+            Some("2026-12-03"),
+        )
+        .expect("create with label and today due date");
+
+        assert_eq!(
+            created_today.label_id_snapshot.as_deref(),
+            Some(work.id.as_str())
+        );
+        assert_eq!(created_today.label_name.as_deref(), Some("Work"));
+        assert_eq!(created_today.due_date.as_deref(), Some("2026-12-03"));
+
+        let created_future = create_task_for_date(
             &mut conn,
             "2026-12-03",
             "2026-12-03",
@@ -1638,14 +1670,27 @@ mod tests {
             Some(&work.id),
             Some("2026-12-15"),
         )
-        .expect("create with label and due date");
+        .expect("create with label and future due date");
 
-        assert_eq!(created.label_id_snapshot.as_deref(), Some(work.id.as_str()));
-        assert_eq!(created.label_name.as_deref(), Some("Work"));
-        assert_eq!(created.due_date.as_deref(), Some("2026-12-15"));
+        assert_eq!(created_future.due_date.as_deref(), Some("2026-12-15"));
 
+        // Future-dated tasks are hidden from Today and appear in Upcoming.
         let ledger = list_today_entries(&mut conn, "2026-12-03").expect("list today");
-        assert_eq!(ledger.entries, vec![created]);
+        assert_eq!(ledger.entries, vec![created_today]);
+        let upcoming = list_upcoming_tasks(&conn, "2026-12-03").expect("list upcoming");
+        assert_eq!(upcoming.len(), 1);
+        assert_eq!(upcoming[0].id, created_future.task_id);
+
+        let past_date = create_task_for_date(
+            &mut conn,
+            "2026-12-03",
+            "2026-12-03",
+            "Past date",
+            None,
+            Some("2026-12-02"),
+        )
+        .expect_err("past due date must fail");
+        assert_eq!(past_date.code, "VALIDATION_ERROR");
 
         let bad_date = create_task_for_date(
             &mut conn,
@@ -1693,16 +1738,31 @@ mod tests {
         let today_entry = create_simple(&mut conn, "2026-12-03", "2026-12-03", "Today task")
             .expect("create today");
 
-        // Set and clear due date on Today.
+        // Set future due date on Today -> hides from Today; clearing restores it.
         let with_due =
             update_task_entry_due_date(&mut conn, &today_entry.id, "2026-12-03", Some("2026-12-20"))
                 .expect("set due date");
         assert_eq!(with_due.due_date.as_deref(), Some("2026-12-20"));
+        assert!(!list_today_entries(&mut conn, "2026-12-03")
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.id == today_entry.id));
+
+        let past_err =
+            update_task_entry_due_date(&mut conn, &today_entry.id, "2026-12-03", Some("2026-12-02"))
+                .expect_err("past due date must fail");
+        assert_eq!(past_err.code, "VALIDATION_ERROR");
 
         let cleared_due =
             update_task_entry_due_date(&mut conn, &today_entry.id, "2026-12-03", None)
                 .expect("clear due date");
         assert_eq!(cleared_due.due_date, None);
+        assert!(list_today_entries(&mut conn, "2026-12-03")
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.id == today_entry.id));
 
         // Set and clear label on Today.
         let with_label =
@@ -1819,12 +1879,27 @@ mod tests {
         let today = "2026-12-03";
 
         let _no_due = create_task_for_date(&mut conn, today, today, "No due", None, None).unwrap();
-        let _overdue =
-            create_task_for_date(&mut conn, today, today, "Overdue", None, Some("2026-12-02"))
-                .unwrap();
-        let due_today =
+        let _overdue = create_task_for_date(
+            &mut conn,
+            "2026-12-02",
+            "2026-12-02",
+            "Overdue",
+            None,
+            Some("2026-12-02"),
+        )
+        .unwrap();
+        let _due_today =
             create_task_for_date(&mut conn, today, today, "Due today", None, Some("2026-12-03"))
                 .unwrap();
+        let due_tomorrow = create_task_for_date(
+            &mut conn,
+            today,
+            today,
+            "Due tomorrow",
+            None,
+            Some("2026-12-04"),
+        )
+        .unwrap();
         let due_mid =
             create_task_for_date(&mut conn, today, today, "Due mid", None, Some("2026-12-15"))
                 .unwrap();
@@ -1835,21 +1910,21 @@ mod tests {
             create_task_for_date(&mut conn, today, today, "Due +31", None, Some("2027-01-03"))
                 .unwrap();
 
-        let completed_today = create_task_for_date(
+        let completed_future = create_task_for_date(
             &mut conn,
             today,
             today,
-            "Completed due today",
+            "Completed future",
             None,
-            Some("2026-12-03"),
+            Some("2026-12-05"),
         )
         .unwrap();
-        toggle_task_completion(&mut conn, &completed_today.task_id, today).unwrap();
+        toggle_task_completion(&mut conn, &completed_future.task_id, today).unwrap();
 
         let upcoming = list_upcoming_tasks(&conn, today).expect("list upcoming");
         let titles: Vec<&str> = upcoming.iter().map(|t| t.title.as_str()).collect();
-        assert_eq!(titles, vec!["Due today", "Due mid", "Due +30"]);
-        assert_eq!(upcoming[0].id, due_today.task_id);
+        assert_eq!(titles, vec!["Due tomorrow", "Due mid", "Due +30"]);
+        assert_eq!(upcoming[0].id, due_tomorrow.task_id);
         assert_eq!(upcoming[1].id, due_mid.task_id);
         assert_eq!(upcoming[2].id, due_30.task_id);
     }
@@ -1931,9 +2006,9 @@ mod tests {
             .expect("update title");
         assert_eq!(updated.title, "Updated title");
 
-        let updated = update_task_due_date(&mut conn, &initial.task_id, today, Some("2026-12-10"))
+        let updated = update_task_due_date(&mut conn, &initial.task_id, today, Some("2026-12-03"))
             .expect("update due date");
-        assert_eq!(updated.due_date.as_deref(), Some("2026-12-10"));
+        assert_eq!(updated.due_date.as_deref(), Some("2026-12-03"));
 
         let updated = update_task_label(&mut conn, &initial.task_id, today, Some(&work.id))
             .expect("update label");

@@ -1182,18 +1182,21 @@ describe('App Settings and label hierarchy management', () => {
     });
     fireEvent.click(within(labelMenu).getByRole('menuitem', { name: 'Work' }));
     fireEvent.click(dueTrigger);
+    expect(
+      screen.getByRole('button', { name: '2' }),
+    ).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Choose due date for Today'), {
-      target: { value: '2026-12-15' },
+      target: { value: '2026-12-03' },
     });
     fireEvent.change(titleInput, { target: { value: 'Tax' } });
     fireEvent.keyDown(titleInput, { key: 'Enter' });
 
     expect(await screen.findByText('Tax')).toBeInTheDocument();
-    expect(screen.getByLabelText('Due 2026-12-15')).toBeInTheDocument();
+    expect(screen.getByLabelText('Due 2026-12-03')).toBeInTheDocument();
     expect(mockedInvoke).toHaveBeenCalledWith('create_task_for_today', {
       title: 'Tax',
       labelId: 'lbl-work',
-      dueDate: '2026-12-15',
+      dueDate: '2026-12-03',
     });
     await waitFor(() => {
       expect(titleInput).toHaveFocus();
@@ -1285,15 +1288,15 @@ describe('App Settings and label hierarchy management', () => {
     render(<App />);
     expect(await screen.findByText('File taxes')).toBeInTheDocument();
 
-    // Open context menu -> set due date.
+    // Open context menu -> set due date to Today.
     fireEvent.click(
       screen.getByRole('button', { name: 'Task actions for File taxes' }),
     );
     fireEvent.change(
       screen.getByLabelText('Set due date for File taxes'),
-      { target: { value: '2026-12-20' } },
+      { target: { value: '2026-12-03' } },
     );
-    expect(await screen.findByLabelText('Due 2026-12-20')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Due 2026-12-03')).toBeInTheDocument();
 
     // Open context menu -> assign label Work.
     fireEvent.click(
@@ -1446,11 +1449,11 @@ describe('App Settings and label hierarchy management', () => {
     fireEvent.change(titleInput, { target: { value: 'From date' } });
     fireEvent.click(dueTrigger);
     fireEvent.change(screen.getByLabelText('Choose due date for Today'), {
-      target: { value: '2026-12-22' },
+      target: { value: '2026-12-03' },
     });
     fireEvent.keyDown(dueTrigger, { key: 'Enter' });
     expect(await screen.findByText('From date')).toBeInTheDocument();
-    expect(screen.getByLabelText('Due 2026-12-22')).toBeInTheDocument();
+    expect(screen.getByLabelText('Due 2026-12-03')).toBeInTheDocument();
   });
 
   it('displays nested label paths (Support Ticket -> Gateway), allows opening label editor from dropdown, and edits due date inline', async () => {
@@ -1570,9 +1573,9 @@ describe('App Settings and label hierarchy management', () => {
     );
     fireEvent.change(
       screen.getByLabelText('Inline due date for Fix TLS timeout'),
-      { target: { value: '2026-12-24' } },
+      { target: { value: '2026-12-03' } },
     );
-    expect(await screen.findByLabelText('Due 2026-12-24')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Due 2026-12-03')).toBeInTheDocument();
 
     // Inline Edit allows updating title AND due date together.
     fireEvent.click(
@@ -1582,12 +1585,12 @@ describe('App Settings and label hierarchy management', () => {
       target: { value: 'Fix TLS handshake' },
     });
     fireEvent.change(screen.getByLabelText('Edit task due date'), {
-      target: { value: '2026-12-28' },
+      target: { value: '2026-12-03' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(await screen.findByText('Fix TLS handshake')).toBeInTheDocument();
-    expect(screen.getByLabelText('Due 2026-12-28')).toBeInTheDocument();
+    expect(screen.getByLabelText('Due 2026-12-03')).toBeInTheDocument();
 
     // Clicking the inline label pill on the task row opens LabelDropdown and changes the label directly.
     fireEvent.click(
@@ -1715,7 +1718,9 @@ describe('App navigation, Upcoming, All Tasks, and Label views', () => {
         ];
       }
       if (command === 'list_upcoming_tasks') {
-        return tasksStore.filter((t) => !t.isCompleted && t.dueDate);
+        return tasksStore.filter(
+          (t) => !t.isCompleted && t.dueDate && t.dueDate > '2026-12-03',
+        );
       }
       if (command === 'list_all_tasks') {
         const { filter } = args as { filter: 'incomplete' | 'completed' | 'all' };
@@ -1773,8 +1778,8 @@ describe('App navigation, Upcoming, All Tasks, and Label views', () => {
 
     const upcomingSection = await screen.findByLabelText('Upcoming tasks');
     expect(
-      within(upcomingSection).getByText('Submit expense report'),
-    ).toBeInTheDocument();
+      within(upcomingSection).queryByText('Submit expense report'),
+    ).not.toBeInTheDocument();
     expect(
       within(upcomingSection).getByText('ClientA quarterly review'),
     ).toBeInTheDocument();
@@ -1890,5 +1895,62 @@ describe('App navigation, Upcoming, All Tasks, and Label views', () => {
     expect(
       (screen.getByLabelText('Add a task for Today') as HTMLInputElement).value,
     ).toBe('Unsaved Today draft');
+  });
+
+  it('hides a Today task (including No label) once a future due date is selected', async () => {
+    let entry = {
+      id: 'e-nolabel',
+      taskId: 't-nolabel',
+      taskDate: '2026-12-03',
+      status: 'open' as const,
+      titleSnapshot: 'Unlabeled Today task',
+      labelIdSnapshot: null,
+      labelName: null,
+      dueDate: null as string | null,
+      sortOrder: 0,
+    };
+
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return { ...readyHealth, schemaVersion: 4 };
+      }
+      if (command === 'list_labels') {
+        return [];
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: entry.dueDate && entry.dueDate > '2026-12-03' ? [] : [entry],
+          carryForwardPrompt: null,
+        };
+      }
+      if (command === 'update_task_entry_due_date') {
+        const { dueDate } = args as { entryId: string; dueDate: string | null };
+        entry = { ...entry, dueDate };
+        return entry;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    expect(await screen.findByText('Unlabeled Today task')).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Quick due date for Unlabeled Today task',
+      }),
+    );
+    fireEvent.change(
+      screen.getByLabelText('Inline due date for Unlabeled Today task'),
+      { target: { value: '2026-12-10' } },
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Unlabeled Today task'),
+      ).not.toBeInTheDocument();
+    });
   });
 });

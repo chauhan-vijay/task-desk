@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { DatePickerPopover } from '../components/DatePickerPopover';
 import { LabelDropdown } from '../components/LabelDropdown';
-import { TaskRow } from '../components/TaskRow';
+import { TaskList } from '../components/TaskList';
 import type { AppError } from '../services/ipc';
 import { normalizeIpcError } from '../services/ipc';
 import type { Label } from '../services/labels';
@@ -167,10 +167,12 @@ export function TodayView({
         labelId: selectedLabelId || null,
         dueDate: selectedDueDate || null,
       });
-      setLedger((prev) => ({
-        ...prev,
-        entries: [...prev.entries, created],
-      }));
+      if (!isToday || !created.dueDate || created.dueDate <= today) {
+        setLedger((prev) => ({
+          ...prev,
+          entries: [...prev.entries, created],
+        }));
+      }
       setTitle('');
       setSelectedLabelId('');
       setSelectedDueDate('');
@@ -253,9 +255,12 @@ export function TodayView({
       }
       setLedger((prev) => ({
         ...prev,
-        entries: prev.entries.map((entry) =>
-          entry.id === updated.id ? updated : entry,
-        ),
+        entries:
+          isToday && updated.dueDate && updated.dueDate > today
+            ? prev.entries.filter((entry) => entry.id !== updated.id)
+            : prev.entries.map((entry) =>
+                entry.id === updated.id ? updated : entry,
+              ),
       }));
       cancelEditing();
     } catch (err) {
@@ -272,9 +277,12 @@ export function TodayView({
       const updated = await updateTaskEntryDueDate(entryId, dueDate);
       setLedger((prev) => ({
         ...prev,
-        entries: prev.entries.map((entry) =>
-          entry.id === updated.id ? updated : entry,
-        ),
+        entries:
+          isToday && updated.dueDate && updated.dueDate > today
+            ? prev.entries.filter((entry) => entry.id !== updated.id)
+            : prev.entries.map((entry) =>
+                entry.id === updated.id ? updated : entry,
+              ),
       }));
       setMenuEntryId(null);
     } catch (err) {
@@ -344,7 +352,15 @@ export function TodayView({
     }
   }
 
-  const entries = ledger.entries;
+  const entries = useMemo(
+    () =>
+      isToday
+        ? ledger.entries.filter(
+            (entry) => !entry.dueDate || entry.dueDate <= today,
+          )
+        : ledger.entries,
+    [ledger.entries, isToday, today],
+  );
   const completedCount = entries.filter(
     (entry) => entry.status === 'completed',
   ).length;
@@ -562,54 +578,48 @@ export function TodayView({
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                   {group.name}
                 </h3>
-                <ul className="divide-y divide-slate-100">
-                  {group.entries.map((entry) => (
-                    <TaskRow
-                      key={entry.id}
-                      item={{
-                        id: entry.id,
-                        title: entry.titleSnapshot,
-                        isCompleted: entry.status === 'completed',
-                        dueDate: entry.dueDate,
-                        labelId: entry.labelIdSnapshot,
-                        labelName: entry.labelName,
-                      }}
-                      labels={labels}
-                      labelPathById={labelPathById}
-                      today={today}
-                      canEdit={canEdit}
-                      isEditing={editingEntryId === entry.id}
-                      isMenuOpen={menuEntryId === entry.id}
-                      isDuePickerOpen={duePickerEntryId === entry.id}
-                      onStartEdit={() => startEditing(entry)}
-                      onCancelEdit={cancelEditing}
-                      onSaveEdit={(next) => saveEdit(entry.id, next)}
-                      onToggleCompletion={() =>
-                        handleToggleCompletion(entry.id)
-                      }
-                      onUpdateDueDate={(dueDate) =>
-                        handleUpdateDueDate(entry.id, dueDate)
-                      }
-                      onUpdateLabel={(labelId) =>
-                        handleUpdateLabel(entry.id, labelId)
-                      }
-                      onDelete={() => handleDeleteEntry(entry.id)}
-                      onToggleMenu={() =>
-                        setMenuEntryId((prev) =>
-                          prev === entry.id ? null : entry.id,
-                        )
-                      }
-                      onCloseMenu={() => setMenuEntryId(null)}
-                      onToggleDuePicker={() =>
-                        setDuePickerEntryId((prev) =>
-                          prev === entry.id ? null : entry.id,
-                        )
-                      }
-                      onCloseDuePicker={() => setDuePickerEntryId(null)}
-                      onOpenSettings={onOpenSettings}
-                    />
-                  ))}
-                </ul>
+                <TaskList
+                  items={group.entries.map((entry) => ({
+                    id: entry.id,
+                    title: entry.titleSnapshot,
+                    isCompleted: entry.status === 'completed',
+                    dueDate: entry.dueDate,
+                    labelId: entry.labelIdSnapshot,
+                    labelName: entry.labelName,
+                  }))}
+                  labels={labels}
+                  labelPathById={labelPathById}
+                  today={today}
+                  canEdit={canEdit}
+                  editingId={editingEntryId}
+                  menuId={menuEntryId}
+                  duePickerId={duePickerEntryId}
+                  onStartEdit={(item) => {
+                    const entry = group.entries.find((e) => e.id === item.id);
+                    if (entry) {
+                      startEditing(entry);
+                    }
+                  }}
+                  onCancelEdit={cancelEditing}
+                  onSaveEdit={(item, next) => saveEdit(item.id, next)}
+                  onToggleCompletion={(id) => handleToggleCompletion(id)}
+                  onUpdateDueDate={(id, dueDate) =>
+                    handleUpdateDueDate(id, dueDate)
+                  }
+                  onUpdateLabel={(id, labelId) =>
+                    handleUpdateLabel(id, labelId)
+                  }
+                  onDelete={(id) => handleDeleteEntry(id)}
+                  onToggleMenu={(id) =>
+                    setMenuEntryId((prev) => (prev === id ? null : id))
+                  }
+                  onCloseMenu={() => setMenuEntryId(null)}
+                  onToggleDuePicker={(id) =>
+                    setDuePickerEntryId((prev) => (prev === id ? null : id))
+                  }
+                  onCloseDuePicker={() => setDuePickerEntryId(null)}
+                  onOpenSettings={onOpenSettings}
+                />
               </section>
             ))}
           </div>
