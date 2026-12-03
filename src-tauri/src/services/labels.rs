@@ -242,8 +242,8 @@ pub fn archive_label(conn: &Connection, id: &str) -> Result<LabelDto, AppError> 
     Ok(label)
 }
 
-/// Restores an archived label and any archived ancestors along its `parent_id` chain
-/// by clearing `archived_at`, leaving sibling/other descendant labels archived.
+/// Restores an archived label along with any archived ancestors along its `parent_id` chain
+/// and all of its archived descendants, leaving sibling labels archived.
 pub fn restore_label(conn: &Connection, id: &str) -> Result<LabelDto, AppError> {
     let mut label = match fetch_label_by_id(conn, id)? {
         Some(l) if l.archived_at.is_some() => l,
@@ -255,17 +255,25 @@ pub fn restore_label(conn: &Connection, id: &str) -> Result<LabelDto, AppError> 
     };
 
     conn.execute(
-        "WITH RECURSIVE ancestors(id) AS (
-             SELECT ?1
-             UNION ALL
-             SELECT l.parent_id
-             FROM labels l
-             JOIN ancestors a ON l.id = a.id
-             WHERE l.parent_id IS NOT NULL
-         )
+        "WITH RECURSIVE
+             ancestors(id) AS (
+                 SELECT ?1
+                 UNION ALL
+                 SELECT l.parent_id
+                 FROM labels l
+                 JOIN ancestors a ON l.id = a.id
+                 WHERE l.parent_id IS NOT NULL
+             ),
+             descendants(id) AS (
+                 SELECT ?1
+                 UNION ALL
+                 SELECT l.id
+                 FROM labels l
+                 JOIN descendants d ON l.parent_id = d.id
+             )
          UPDATE labels
          SET archived_at = NULL
-         WHERE id IN (SELECT id FROM ancestors)
+         WHERE (id IN (SELECT id FROM ancestors) OR id IN (SELECT id FROM descendants))
            AND archived_at IS NOT NULL",
         [id],
     )?;
@@ -515,5 +523,19 @@ mod tests {
         assert!(archived_ids.contains(&root_a.id));
         assert!(archived_ids.contains(&child.id));
         assert!(archived_ids.contains(&grandchild.id));
+
+        // Restoring root_a restores root_a and all descendants (child and grandchild).
+        restore_label(&conn, &root_a.id).expect("restore parent");
+        assert!(list_archived_labels(&conn)
+            .expect("no archived after parent restore")
+            .is_empty());
+        let active_after_restore: HashSet<String> = list_labels(&conn)
+            .expect("active after parent restore")
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
+        assert!(active_after_restore.contains(&root_a.id));
+        assert!(active_after_restore.contains(&child.id));
+        assert!(active_after_restore.contains(&grandchild.id));
     }
 }

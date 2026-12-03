@@ -599,6 +599,20 @@ describe('App Settings and label hierarchy management', () => {
         found.parentId = parentId;
         return { ...found };
       }
+      if (command === 'restore_label') {
+        const { id } = args as { id: string };
+        const found = labelsStore.find((l) => l.id === id);
+        if (!found) {
+          throw { code: 'VALIDATION_ERROR', message: 'Label not found' };
+        }
+        found.archivedAt = null;
+        for (const item of labelsStore) {
+          if (item.parentId === id) {
+            item.archivedAt = null;
+          }
+        }
+        return { ...found };
+      }
       throw new Error(`Unexpected command: ${command}`);
     });
 
@@ -734,6 +748,20 @@ describe('App Settings and label hierarchy management', () => {
           curr = curr.parentId
             ? labelsStore.find((l) => l.id === curr!.parentId)
             : undefined;
+        }
+        return { ...found };
+      }
+      if (command === 'restore_label') {
+        const { id } = args as { id: string };
+        const found = labelsStore.find((l) => l.id === id);
+        if (!found) {
+          throw { code: 'VALIDATION_ERROR', message: 'Label not found' };
+        }
+        found.archivedAt = null;
+        for (const item of labelsStore) {
+          if (item.parentId === id) {
+            item.archivedAt = null;
+          }
         }
         return { ...found };
       }
@@ -905,6 +933,20 @@ describe('App Settings and label hierarchy management', () => {
         }
         return { ...found };
       }
+      if (command === 'restore_label') {
+        const { id } = args as { id: string };
+        const found = labelsStore.find((l) => l.id === id);
+        if (!found) {
+          throw { code: 'VALIDATION_ERROR', message: 'Label not found' };
+        }
+        found.archivedAt = null;
+        for (const item of labelsStore) {
+          if (item.parentId === id) {
+            item.archivedAt = null;
+          }
+        }
+        return { ...found };
+      }
       throw new Error(`Unexpected command: ${command}`);
     });
 
@@ -930,5 +972,20 @@ describe('App Settings and label hierarchy management', () => {
     expect(
       screen.getByRole('button', { name: /Archived labels \(2\)/i }),
     ).toBeInTheDocument();
+
+    // Restoring Work restores both Work and Support.
+    fireEvent.click(
+      screen.getByRole('button', { name: /Archived labels \(2\)/i }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Work' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /Archived labels \(0\)/i }),
+      ).toBeInTheDocument();
+    });
+    const activeTree = screen.getByRole('list', { name: 'Labels hierarchy' });
+    expect(activeTree).toHaveTextContent('Work');
+    expect(activeTree).toHaveTextContent('Support');
   });
 });

@@ -216,7 +216,7 @@ export function SettingsView() {
     try {
       const restored = await restoreLabel(labelId);
 
-      // Collect target label and any archived ancestors to mirror Rust ancestor restore.
+      // Collect target label, archived ancestors, and archived descendants to mirror Rust restore.
       const restoredIds = new Set<string>([restored.id]);
       let currentParentId = restored.parentId;
       while (currentParentId) {
@@ -231,6 +231,17 @@ export function SettingsView() {
         }
         restoredIds.add(parent.id);
         currentParentId = parent.parentId;
+      }
+
+      const queue = [restored.id];
+      while (queue.length > 0) {
+        const currentId = queue.shift()!;
+        for (const item of archivedLabels) {
+          if (item.parentId === currentId && !restoredIds.has(item.id)) {
+            restoredIds.add(item.id);
+            queue.push(item.id);
+          }
+        }
       }
 
       const newlyRestored = archivedLabels
