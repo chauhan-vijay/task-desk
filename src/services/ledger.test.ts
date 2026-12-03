@@ -3,11 +3,14 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   confirmCarryForward,
   createTaskForToday,
+  deleteTaskEntry,
   dismissCarryForward,
   getCalendarCounts,
   getLedgerForDate,
   listTodayTasks,
   toggleTaskEntryCompletion,
+  updateTaskEntryDueDate,
+  updateTaskEntryLabel,
   updateTaskEntryTitle,
 } from './ledger';
 
@@ -158,6 +161,57 @@ describe('ledger IPC service', () => {
     await expect(createTaskForToday('   ')).rejects.toEqual({
       code: 'VALIDATION_ERROR',
       message: 'Task title must not be empty',
+    });
+  });
+
+  it('creates task with optional labelId/dueDate and updates due date, label, and deletes entry', async () => {
+    const created = {
+      id: 'entry-3',
+      taskId: 'task-3',
+      taskDate: '2026-12-03',
+      status: 'open' as const,
+      titleSnapshot: 'Tax',
+      labelIdSnapshot: 'lbl-work',
+      labelName: 'Work',
+      dueDate: '2026-12-15',
+      sortOrder: 0,
+    };
+    mockedInvoke.mockResolvedValueOnce(created);
+    const res = await createTaskForToday('Tax', {
+      labelId: 'lbl-work',
+      dueDate: '2026-12-15',
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith('create_task_for_today', {
+      title: 'Tax',
+      labelId: 'lbl-work',
+      dueDate: '2026-12-15',
+    });
+    expect(res).toEqual(created);
+
+    const updatedDue = { ...created, dueDate: null };
+    mockedInvoke.mockResolvedValueOnce(updatedDue);
+    expect(await updateTaskEntryDueDate('entry-3', null)).toEqual(updatedDue);
+    expect(mockedInvoke).toHaveBeenCalledWith('update_task_entry_due_date', {
+      entryId: 'entry-3',
+      dueDate: null,
+    });
+
+    const updatedLabel = {
+      ...created,
+      labelIdSnapshot: null,
+      labelName: null,
+    };
+    mockedInvoke.mockResolvedValueOnce(updatedLabel);
+    expect(await updateTaskEntryLabel('entry-3', null)).toEqual(updatedLabel);
+    expect(mockedInvoke).toHaveBeenCalledWith('update_task_entry_label', {
+      entryId: 'entry-3',
+      labelId: null,
+    });
+
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await deleteTaskEntry('entry-3');
+    expect(mockedInvoke).toHaveBeenCalledWith('delete_task_entry', {
+      entryId: 'entry-3',
     });
   });
 });

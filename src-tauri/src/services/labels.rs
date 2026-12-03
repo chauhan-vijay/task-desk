@@ -47,7 +47,7 @@ fn fetch_label_by_id(conn: &Connection, id: &str) -> Result<Option<LabelDto>, Ap
     .map_err(AppError::from)
 }
 
-fn require_active_label(conn: &Connection, id: &str, role: &str) -> Result<LabelDto, AppError> {
+pub fn require_active_label(conn: &Connection, id: &str, role: &str) -> Result<LabelDto, AppError> {
     let label = fetch_label_by_id(conn, id)?;
     match label {
         Some(l) if l.archived_at.is_none() => Ok(l),
@@ -351,7 +351,7 @@ mod tests {
         let work = create_label(&conn, "Work", None).expect("create label");
 
         // Create a task and entry to verify task_day_entries remain untouched (INV-1).
-        let entry = ledger::create_task_for_date(&mut conn, "2026-12-03", "2026-12-03", "Review PR")
+        let entry = ledger::create_task_for_date(&mut conn, "2026-12-03", "2026-12-03", "Review PR", None, None)
             .expect("create task");
         conn.execute(
             "UPDATE task_day_entries SET label_id_snapshot = ?1 WHERE id = ?2",

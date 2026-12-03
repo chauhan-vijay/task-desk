@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { App } from './App';
@@ -522,7 +522,9 @@ describe('App Today ledger', () => {
       });
 
       render(<App />);
-      expect(await screen.findByText('2026-12-03')).toBeInTheDocument();
+      expect(
+        await screen.findByText('2026-12-03', { selector: 'p' }),
+      ).toBeInTheDocument();
 
       // Advance past midnight and trigger visibilitychange.
       vi.setSystemTime(new Date(2026, 11, 4, 0, 0, 5));
@@ -533,7 +535,9 @@ describe('App Today ledger', () => {
       document.dispatchEvent(new Event('visibilitychange'));
 
       expect(await screen.findByText('Rolled over task')).toBeInTheDocument();
-      expect(screen.getByText('2026-12-04')).toBeInTheDocument();
+      expect(
+        screen.getByText('2026-12-04', { selector: 'p' }),
+      ).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
@@ -600,7 +604,9 @@ describe('App Settings and label hierarchy management', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
 
     expect(await screen.findByRole('heading', { name: 'Labels' })).toBeInTheDocument();
-    expect(screen.getByText('No label')).toBeInTheDocument();
+    expect(
+      screen.getByText('No label', { selector: 'strong' }),
+    ).toBeInTheDocument();
     expect(document.body.textContent?.toLowerCase()).not.toContain('tag');
 
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
@@ -871,7 +877,7 @@ describe('App Settings and label hierarchy management', () => {
       screen.getByRole('button', { name: /Archived labels \(3\)/i }),
     );
     const archivedTree = screen.getByRole('list', { name: 'Archived labels' });
-    const archivedWorkItem = screen.getByText('Work').closest('li');
+    const archivedWorkItem = within(archivedTree).getByText('Work').closest('li');
     expect(archivedWorkItem).not.toBeNull();
     expect(archivedWorkItem).toHaveTextContent('Support');
     expect(archivedWorkItem).toHaveTextContent('Billing');
@@ -1066,5 +1072,547 @@ describe('App Settings and label hierarchy management', () => {
     const activeTree = screen.getByRole('list', { name: 'Labels hierarchy' });
     expect(activeTree).toHaveTextContent('Work');
     expect(activeTree).toHaveTextContent('Support');
+  });
+
+  it('groups Today tasks by active label, hides empty groups, and supports quick-add with label and due date', async () => {
+    const activeLabels = [
+      {
+        id: 'lbl-work',
+        name: 'Work',
+        parentId: null,
+        sortOrder: 0,
+        createdAt: '2026-12-01T09:00:00Z',
+        archivedAt: null,
+      },
+      {
+        id: 'lbl-empty',
+        name: 'Empty',
+        parentId: null,
+        sortOrder: 1,
+        createdAt: '2026-12-01T09:05:00Z',
+        archivedAt: null,
+      },
+    ];
+
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return readyHealth;
+      }
+      if (command === 'list_labels') {
+        return activeLabels;
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [
+            {
+              id: 'e-work',
+              taskId: 't-work',
+              taskDate: '2026-12-03',
+              status: 'open',
+              titleSnapshot: 'Prepare report',
+              labelIdSnapshot: 'lbl-work',
+              labelName: 'Work',
+              dueDate: null,
+              sortOrder: 0,
+            },
+            {
+              id: 'e-none',
+              taskId: 't-none',
+              taskDate: '2026-12-03',
+              status: 'open',
+              titleSnapshot: 'Buy milk',
+              labelIdSnapshot: null,
+              labelName: null,
+              dueDate: null,
+              sortOrder: 1,
+            },
+          ],
+        };
+      }
+      if (command === 'create_task_for_today') {
+        const { title, labelId, dueDate } = args as {
+          title: string;
+          labelId?: string;
+          dueDate?: string;
+        };
+        const matched = activeLabels.find((l) => l.id === labelId);
+        return {
+          id: 'e-new',
+          taskId: 't-new',
+          taskDate: '2026-12-03',
+          status: 'open',
+          titleSnapshot: title,
+          labelIdSnapshot: labelId ?? null,
+          labelName: matched?.name ?? null,
+          dueDate: dueDate ?? null,
+          sortOrder: 2,
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText('Prepare report')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Work' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'No label' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'Empty' }),
+    ).not.toBeInTheDocument();
+
+    // Quick-add with label & due date via Enter.
+    const titleInput = screen.getByLabelText('Add a task for Today');
+    const labelDropdownBtn = screen.getByRole('button', {
+      name: 'Task label for Today',
+    });
+    const dueTrigger = screen.getByRole('button', {
+      name: 'Due date for Today',
+    });
+
+    fireEvent.click(labelDropdownBtn);
+    const labelMenu = screen.getByRole('menu', {
+      name: 'Task label for Today options',
+    });
+    fireEvent.click(within(labelMenu).getByRole('menuitem', { name: 'Work' }));
+    fireEvent.click(dueTrigger);
+    fireEvent.change(screen.getByLabelText('Choose due date for Today'), {
+      target: { value: '2026-12-15' },
+    });
+    fireEvent.change(titleInput, { target: { value: 'Tax' } });
+    fireEvent.keyDown(titleInput, { key: 'Enter' });
+
+    expect(await screen.findByText('Tax')).toBeInTheDocument();
+    expect(screen.getByLabelText('Due 2026-12-15')).toBeInTheDocument();
+    expect(mockedInvoke).toHaveBeenCalledWith('create_task_for_today', {
+      title: 'Tax',
+      labelId: 'lbl-work',
+      dueDate: '2026-12-15',
+    });
+    await waitFor(() => {
+      expect(titleInput).toHaveFocus();
+      expect((titleInput as HTMLInputElement).value).toBe('');
+    });
+  });
+
+  it('supports task row context menu mutations on Today and disables them on < D - 1', async () => {
+    const activeLabels = [
+      {
+        id: 'lbl-work',
+        name: 'Work',
+        parentId: null,
+        sortOrder: 0,
+        createdAt: '2026-12-01T09:00:00Z',
+        archivedAt: null,
+      },
+    ];
+
+    let todayEntry = {
+      id: 'e-1',
+      taskId: 't-1',
+      taskDate: '2026-12-03',
+      status: 'open' as const,
+      titleSnapshot: 'File taxes',
+      labelIdSnapshot: null as string | null,
+      labelName: null as string | null,
+      dueDate: null as string | null,
+      sortOrder: 0,
+    };
+
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return readyHealth;
+      }
+      if (command === 'list_labels') {
+        return activeLabels;
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [todayEntry],
+        };
+      }
+      if (command === 'update_task_entry_due_date') {
+        const { dueDate } = args as { entryId: string; dueDate: string | null };
+        todayEntry = { ...todayEntry, dueDate };
+        return todayEntry;
+      }
+      if (command === 'update_task_entry_label') {
+        const { labelId } = args as { entryId: string; labelId: string | null };
+        const matched = activeLabels.find((l) => l.id === labelId);
+        todayEntry = {
+          ...todayEntry,
+          labelIdSnapshot: labelId,
+          labelName: matched?.name ?? null,
+        };
+        return todayEntry;
+      }
+      if (command === 'delete_task_entry') {
+        return undefined;
+      }
+      if (command === 'get_ledger_for_date') {
+        const { date } = args as { date: string };
+        return {
+          date,
+          today: '2026-12-03',
+          canEdit: false,
+          entries: [
+            {
+              id: 'e-old',
+              taskId: 't-old',
+              taskDate: date,
+              status: 'open',
+              titleSnapshot: 'Locked historical task',
+              labelIdSnapshot: null,
+              labelName: null,
+              dueDate: '2026-11-30',
+              sortOrder: 0,
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    expect(await screen.findByText('File taxes')).toBeInTheDocument();
+
+    // Open context menu -> set due date.
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Task actions for File taxes' }),
+    );
+    fireEvent.change(
+      screen.getByLabelText('Set due date for File taxes'),
+      { target: { value: '2026-12-20' } },
+    );
+    expect(await screen.findByLabelText('Due 2026-12-20')).toBeInTheDocument();
+
+    // Open context menu -> assign label Work.
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Task actions for File taxes' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Set label for File taxes' }),
+    );
+    const rowLabelMenu = screen.getByRole('menu', {
+      name: 'Set label for File taxes options',
+    });
+    fireEvent.click(
+      within(rowLabelMenu).getByRole('menuitem', { name: 'Work' }),
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Work' }),
+    ).toBeInTheDocument();
+
+    // Open context menu -> delete entry.
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Task actions for File taxes' }),
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(screen.queryByText('File taxes')).not.toBeInTheDocument();
+    });
+
+    // Navigate to < D - 1 -> context menu button is disabled.
+    fireEvent.change(screen.getByLabelText('Choose ledger date'), {
+      target: { value: '2026-11-30' },
+    });
+    expect(
+      await screen.findByText('Locked historical task'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', {
+        name: 'Task actions for Locked historical task',
+      }),
+    ).toBeDisabled();
+  });
+
+  it('refreshes TodayView labels when returning from Settings and submits quick-add on Enter from label or due-date controls', async () => {
+    const labelsStore: Array<{
+      id: string;
+      name: string;
+      parentId: string | null;
+      sortOrder: number;
+      createdAt: string;
+      archivedAt: string | null;
+    }> = [];
+
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return readyHealth;
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [],
+        };
+      }
+      if (command === 'list_labels') {
+        return labelsStore.filter((l) => l.archivedAt === null);
+      }
+      if (command === 'list_archived_labels') {
+        return [];
+      }
+      if (command === 'create_label') {
+        const { name, parentId } = args as {
+          name: string;
+          parentId: string | null;
+        };
+        const created = {
+          id: `lbl-${labelsStore.length + 1}`,
+          name: name.trim(),
+          parentId,
+          sortOrder: labelsStore.length,
+          createdAt: '2026-12-03T10:00:00Z',
+          archivedAt: null,
+        };
+        labelsStore.push(created);
+        return created;
+      }
+      if (command === 'create_task_for_today') {
+        const { title, labelId, dueDate } = args as {
+          title: string;
+          labelId?: string;
+          dueDate?: string;
+        };
+        const matched = labelsStore.find((l) => l.id === labelId);
+        return {
+          id: `e-${title}`,
+          taskId: `t-${title}`,
+          taskDate: '2026-12-03',
+          status: 'open',
+          titleSnapshot: title,
+          labelIdSnapshot: labelId ?? null,
+          labelName: matched?.name ?? null,
+          dueDate: dueDate ?? null,
+          sortOrder: 0,
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    await screen.findByLabelText('Add a task for Today');
+
+    // Switch to Settings, create a label, then return to Today.
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const newLabelInput = await screen.findByLabelText('New label name');
+    fireEvent.change(newLabelInput, { target: { value: 'Personal' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add label' }));
+    expect(
+      await screen.findByText('Personal', { selector: 'span' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+
+    // TodayView re-fetches labels and exposes 'Personal' in the quick-add label dropdown.
+    const labelDropdownBtn = screen.getByRole('button', {
+      name: 'Task label for Today',
+    });
+    fireEvent.click(labelDropdownBtn);
+    await waitFor(() => {
+      expect(
+        within(
+          screen.getByRole('menu', { name: 'Task label for Today options' }),
+        ).getByRole('menuitem', { name: 'Personal' }),
+      ).toBeInTheDocument();
+    });
+
+    // Selecting 'Personal' closes the menu, and pressing Enter on the trigger submits quick-add.
+    const titleInput = screen.getByLabelText('Add a task for Today');
+    fireEvent.change(titleInput, { target: { value: 'From select' } });
+    fireEvent.click(
+      within(
+        screen.getByRole('menu', { name: 'Task label for Today options' }),
+      ).getByRole('menuitem', { name: 'Personal' }),
+    );
+    fireEvent.keyDown(labelDropdownBtn, { key: 'Enter' });
+    expect(await screen.findByText('From select')).toBeInTheDocument();
+
+    // Opening quick-add due date popover, picking a date, and pressing Enter on the trigger submits quick-add.
+    const dueTrigger = screen.getByRole('button', {
+      name: 'Due date for Today',
+    });
+    fireEvent.change(titleInput, { target: { value: 'From date' } });
+    fireEvent.click(dueTrigger);
+    fireEvent.change(screen.getByLabelText('Choose due date for Today'), {
+      target: { value: '2026-12-22' },
+    });
+    fireEvent.keyDown(dueTrigger, { key: 'Enter' });
+    expect(await screen.findByText('From date')).toBeInTheDocument();
+    expect(screen.getByLabelText('Due 2026-12-22')).toBeInTheDocument();
+  });
+
+  it('displays nested label paths (Support Ticket -> Gateway), allows opening label editor from dropdown, and edits due date inline', async () => {
+    const nestedLabels = [
+      {
+        id: 'lbl-support',
+        name: 'Support Ticket',
+        parentId: null,
+        sortOrder: 0,
+        createdAt: '2026-12-01T09:00:00Z',
+        archivedAt: null,
+      },
+      {
+        id: 'lbl-personal',
+        name: 'Personal',
+        parentId: null,
+        sortOrder: 1,
+        createdAt: '2026-12-01T09:01:00Z',
+        archivedAt: null,
+      },
+      {
+        id: 'lbl-gateway',
+        name: 'Gateway',
+        parentId: 'lbl-support',
+        sortOrder: 0,
+        createdAt: '2026-12-01T09:02:00Z',
+        archivedAt: null,
+      },
+    ];
+
+    let entry = {
+      id: 'e-gw',
+      taskId: 't-gw',
+      taskDate: '2026-12-03',
+      status: 'open' as const,
+      titleSnapshot: 'Fix TLS timeout',
+      labelIdSnapshot: 'lbl-gateway' as string | null,
+      labelName: 'Gateway' as string | null,
+      dueDate: null as string | null,
+      sortOrder: 0,
+    };
+
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_app_health') {
+        return readyHealth;
+      }
+      if (command === 'list_labels') {
+        return nestedLabels;
+      }
+      if (command === 'list_archived_labels') {
+        return [];
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [entry],
+        };
+      }
+      if (command === 'update_task_entry_title') {
+        const { title } = args as { entryId: string; title: string };
+        entry = { ...entry, titleSnapshot: title };
+        return entry;
+      }
+      if (command === 'update_task_entry_due_date') {
+        const { dueDate } = args as { entryId: string; dueDate: string | null };
+        entry = { ...entry, dueDate };
+        return entry;
+      }
+      if (command === 'update_task_entry_label') {
+        const { labelId } = args as { entryId: string; labelId: string | null };
+        const matched = nestedLabels.find((l) => l.id === labelId);
+        entry = {
+          ...entry,
+          labelIdSnapshot: labelId,
+          labelName: matched?.name ?? null,
+        };
+        return entry;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+
+    // Group heading displays full ancestor path "Support Ticket -> Gateway".
+    expect(
+      await screen.findByRole('heading', { name: 'Support Ticket -> Gateway' }),
+    ).toBeInTheDocument();
+
+    // Quick-add multi-level label dropdown shows Support Ticket (not directly selectable) and opens Gateway on hover.
+    const labelDropdownBtn = screen.getByRole('button', {
+      name: 'Task label for Today',
+    });
+    fireEvent.click(labelDropdownBtn);
+    const rootMenu = screen.getByRole('menu', {
+      name: 'Task label for Today options',
+    });
+    const supportItem = within(rootMenu).getByRole('menuitem', {
+      name: /Support Ticket/,
+    });
+    expect(supportItem).toHaveAttribute('aria-haspopup', 'menu');
+
+    // Clicking Support Ticket does not select it; hovering opens the Gateway submenu.
+    fireEvent.click(supportItem);
+    expect(labelDropdownBtn).toHaveTextContent('No label');
+    fireEvent.mouseEnter(supportItem);
+    const gatewayItem = await within(rootMenu).findByRole('menuitem', {
+      name: 'Gateway',
+    });
+    fireEvent.click(gatewayItem);
+    expect(labelDropdownBtn).toHaveTextContent('Support Ticket -> Gateway');
+
+    // Clicking the inline calendar icon on an unset due date opens the inline due date picker without Edit mode.
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Quick due date for Fix TLS timeout' }),
+    );
+    fireEvent.change(
+      screen.getByLabelText('Inline due date for Fix TLS timeout'),
+      { target: { value: '2026-12-24' } },
+    );
+    expect(await screen.findByLabelText('Due 2026-12-24')).toBeInTheDocument();
+
+    // Inline Edit allows updating title AND due date together.
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Edit Fix TLS timeout' }),
+    );
+    fireEvent.change(screen.getByLabelText('Edit task title'), {
+      target: { value: 'Fix TLS handshake' },
+    });
+    fireEvent.change(screen.getByLabelText('Edit task due date'), {
+      target: { value: '2026-12-28' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('Fix TLS handshake')).toBeInTheDocument();
+    expect(screen.getByLabelText('Due 2026-12-28')).toBeInTheDocument();
+
+    // Clicking the inline label pill on the task row opens LabelDropdown and changes the label directly.
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Change label for Fix TLS handshake' }),
+    );
+    const inlineRowMenu = screen.getByRole('menu', {
+      name: 'Change label for Fix TLS handshake options',
+    });
+    fireEvent.click(
+      within(inlineRowMenu).getByRole('menuitem', { name: 'Personal' }),
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Personal' }),
+    ).toBeInTheDocument();
+
+    // Selecting "Edit labels…" opens Settings (Labels management).
+    fireEvent.click(labelDropdownBtn);
+    const reopenedMenu = screen.getByRole('menu', {
+      name: 'Task label for Today options',
+    });
+    fireEvent.click(
+      within(reopenedMenu).getByRole('menuitem', { name: 'Edit labels…' }),
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Labels' }),
+    ).toBeInTheDocument();
   });
 });

@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   archiveLabel,
   createLabel,
+  flattenLabelTree,
   listArchivedLabels,
   listLabels,
   renameLabel,
@@ -140,5 +141,40 @@ describe('labels IPC service', () => {
     expect(resolveLabelDisplayName('')).toBe('No label');
     expect(resolveLabelDisplayName('   ')).toBe('No label');
     expect(resolveLabelDisplayName('  Client Work  ')).toBe('Client Work');
+  });
+
+  it('flattens label hierarchy in tree order with full ancestor paths', () => {
+    const flattened = flattenLabelTree([
+      {
+        id: 'lbl-other',
+        name: 'Personal',
+        parentId: null,
+        sortOrder: 1,
+        createdAt: '2026-12-03T10:02:00Z',
+        archivedAt: null,
+      },
+      {
+        id: 'lbl-child',
+        name: 'Gateway',
+        parentId: 'lbl-parent',
+        sortOrder: 0,
+        createdAt: '2026-12-03T10:01:00Z',
+        archivedAt: null,
+      },
+      {
+        id: 'lbl-parent',
+        name: 'Support Ticket',
+        parentId: null,
+        sortOrder: 0,
+        createdAt: '2026-12-03T10:00:00Z',
+        archivedAt: null,
+      },
+    ]);
+
+    expect(flattened.map((item) => ({ path: item.path, depth: item.depth }))).toEqual([
+      { path: 'Personal', depth: 0 },
+      { path: 'Support Ticket', depth: 0 },
+      { path: 'Support Ticket -> Gateway', depth: 1 },
+    ]);
   });
 });

@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import type { AppError } from '../services/ipc';
 import { normalizeIpcError } from '../services/ipc';
-import type { Label } from '../services/labels';
+import type { Label, LabelTreeNode } from '../services/labels';
 import {
   archiveLabel,
+  buildLabelTree,
   createLabel,
   listArchivedLabels,
   listLabels,
@@ -12,30 +13,6 @@ import {
   reparentLabel,
   restoreLabel,
 } from '../services/labels';
-
-interface LabelTreeNode {
-  label: Label;
-  children: LabelTreeNode[];
-}
-
-function buildLabelTree(labels: Label[]): LabelTreeNode[] {
-  const byId = new Map<string, LabelTreeNode>();
-  for (const label of labels) {
-    byId.set(label.id, { label, children: [] });
-  }
-
-  const roots: LabelTreeNode[] = [];
-  for (const label of labels) {
-    const node = byId.get(label.id)!;
-    if (label.parentId && byId.has(label.parentId)) {
-      byId.get(label.parentId)!.children.push(node);
-    } else {
-      roots.push(node);
-    }
-  }
-
-  return roots;
-}
 
 export function SettingsView() {
   const [labels, setLabels] = useState<Label[]>([]);

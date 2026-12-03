@@ -160,7 +160,11 @@ export function App() {
                   : 'hidden'
               }
             >
-              <TodayView initialLedger={ledger} />
+              <TodayView
+                initialLedger={ledger}
+                isActive={activeView === 'today'}
+                onOpenSettings={() => setActiveView('settings')}
+              />
             </div>
             {activeView === 'settings' && (
               <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 sm:px-6">
