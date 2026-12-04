@@ -12,6 +12,8 @@ import {
   listAllTasks,
   listTodayTasks,
   listUpcomingTasks,
+  reorderDayEntries,
+  reorderTasks,
   toggleTaskCompletion,
   toggleTaskEntryCompletion,
   updateTaskDueDate,
@@ -299,6 +301,29 @@ describe('ledger IPC service', () => {
     await deleteTask('task-10');
     expect(mockedInvoke).toHaveBeenCalledWith('delete_task', {
       taskId: 'task-10',
+    });
+  });
+
+  it('reorders day entries and tasks via typed IPC wrappers', async () => {
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await reorderDayEntries('2026-12-03', ['entry-2', 'entry-1'], {
+      entryId: 'entry-2',
+      targetLabelId: 'lbl-work',
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith('reorder_day_entries', {
+      taskDate: '2026-12-03',
+      orderedEntryIds: ['entry-2', 'entry-1'],
+      movedEntry: {
+        entryId: 'entry-2',
+        targetLabelId: 'lbl-work',
+      },
+    });
+
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await reorderTasks(['task-2', 'task-1']);
+    expect(mockedInvoke).toHaveBeenCalledWith('reorder_tasks', {
+      orderedTaskIds: ['task-2', 'task-1'],
+      movedTask: null,
     });
   });
 });

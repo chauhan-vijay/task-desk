@@ -200,3 +200,35 @@ export function updateTaskLabel(
 export function deleteTask(taskId: string): Promise<void> {
   return invokeIpc<void>('delete_task', { taskId });
 }
+
+export interface MovedEntryLabel {
+  entryId: string;
+  targetLabelId: string | null;
+}
+
+export interface MovedTaskLabel {
+  taskId: string;
+  targetLabelId: string | null;
+}
+
+export function reorderDayEntries(
+  taskDate: string,
+  orderedEntryIds: string[],
+  movedEntry: MovedEntryLabel | null = null,
+): Promise<void> {
+  return invokeIpc<void>('reorder_day_entries', {
+    taskDate,
+    orderedEntryIds,
+    movedEntry,
+  });
+}
+
+export function reorderTasks(
+  orderedTaskIds: string[],
+  movedTask: MovedTaskLabel | null = null,
+): Promise<void> {
+  return invokeIpc<void>('reorder_tasks', {
+    orderedTaskIds,
+    movedTask,
+  });
+}

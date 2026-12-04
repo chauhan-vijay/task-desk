@@ -2,8 +2,8 @@ use crate::db::DbState;
 use crate::error::AppError;
 use crate::services::labels::{self, LabelDto};
 use crate::services::ledger::{
-    self, local_today_date, AllTasksFilter, CalendarDayCountDto, LabelViewDto, TaskDayEntryDto,
-    TaskItemDto, TodayLedgerDto,
+    self, local_today_date, AllTasksFilter, CalendarDayCountDto, LabelViewDto, MovedEntryLabel,
+    MovedTaskLabel, TaskDayEntryDto, TaskItemDto, TodayLedgerDto,
 };
 use crate::services::{self, AppHealth, SettingDto};
 use crate::StartupTimer;
@@ -283,4 +283,43 @@ pub fn archive_label(state: State<'_, DbState>, id: String) -> Result<LabelDto, 
 pub fn restore_label(state: State<'_, DbState>, id: String) -> Result<LabelDto, AppError> {
     let conn = lock_db(&state)?;
     labels::restore_label(&conn, &id)
+}
+
+#[tauri::command]
+pub fn reorder_day_entries(
+    state: State<'_, DbState>,
+    task_date: String,
+    ordered_entry_ids: Vec<String>,
+    moved_entry: Option<MovedEntryLabel>,
+) -> Result<(), AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::reorder_day_entries(
+        &mut conn,
+        &task_date,
+        &today,
+        &ordered_entry_ids,
+        moved_entry.as_ref(),
+    )
+}
+
+#[tauri::command]
+pub fn reorder_tasks(
+    state: State<'_, DbState>,
+    ordered_task_ids: Vec<String>,
+    moved_task: Option<MovedTaskLabel>,
+) -> Result<(), AppError> {
+    let mut conn = lock_db(&state)?;
+    let today = local_today_date();
+    ledger::reorder_tasks(&mut conn, &today, &ordered_task_ids, moved_task.as_ref())
+}
+
+#[tauri::command]
+pub fn reorder_labels(
+    state: State<'_, DbState>,
+    parent_id: Option<String>,
+    ordered_label_ids: Vec<String>,
+) -> Result<(), AppError> {
+    let mut conn = lock_db(&state)?;
+    labels::reorder_labels(&mut conn, parent_id.as_deref(), &ordered_label_ids)
 }

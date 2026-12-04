@@ -1,12 +1,32 @@
 import { useCallback, useEffect, useState } from 'react';
+import type { DragEvent } from 'react';
 import { TaskList } from '../components/TaskList';
+import type { TaskRowItem } from '../components/TaskRow';
 import type { AppError } from '../services/ipc';
 import { normalizeIpcError } from '../services/ipc';
 import type { Label } from '../services/labels';
 import { listLabels } from '../services/labels';
 import type { LabelViewData, TaskItem } from '../services/ledger';
-import { getLabelView } from '../services/ledger';
+import { getLabelView, reorderTasks } from '../services/ledger';
 import { useTaskViewMutations } from './useTaskViewMutations';
+
+const LABEL_TASK_DRAG_MIME = 'application/x-task-desk-label-task';
+
+function moveIdInList(
+  ids: string[],
+  draggedId: string,
+  targetId: string,
+): string[] {
+  const fromIdx = ids.indexOf(draggedId);
+  const toIdx = ids.indexOf(targetId);
+  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) {
+    return ids;
+  }
+  const next = [...ids];
+  const [moved] = next.splice(fromIdx, 1);
+  next.splice(toIdx, 0, moved);
+  return next;
+}
 
 interface LabelViewProps {
   labelId: string;
@@ -25,6 +45,11 @@ export function LabelView({
   const [labels, setLabels] = useState<Label[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<AppError | null>(null);
+  const [draggingTask, setDraggingTask] = useState<{
+    taskId: string;
+    sourceLabelId: string;
+  } | null>(null);
+  const [dragOverTaskId, setDragOverTaskId] = useState<string | null>(null);
 
   const refreshView = useCallback(async () => {
     const next = await getLabelView(labelId);
@@ -83,7 +108,69 @@ export function LabelView({
     };
   }, [labelId]);
 
-  function renderTaskList(tasks: TaskItem[]) {
+  function clearDragState() {
+    setDraggingTask(null);
+    setDragOverTaskId(null);
+  }
+
+  function handleTaskDragStart(
+    item: TaskRowItem,
+    sourceLabelId: string,
+    event: DragEvent<HTMLElement>,
+  ) {
+    setDraggingTask({ taskId: item.id, sourceLabelId });
+    event.dataTransfer?.setData(LABEL_TASK_DRAG_MIME, item.id);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+    }
+  }
+
+  async function commitTaskDrop(
+    targetLabelId: string,
+    targetTasks: TaskItem[],
+    targetTaskId: string | null,
+  ) {
+    if (!draggingTask || !data) {
+      return;
+    }
+    const { taskId: draggedId, sourceLabelId } = draggingTask;
+    clearDragState();
+
+    const isSameGroup = sourceLabelId === targetLabelId;
+    if (isSameGroup && (!targetTaskId || targetTaskId === draggedId)) {
+      return;
+    }
+
+    const currentIds = targetTasks.map((t) => t.id);
+    let orderedIds: string[];
+    if (isSameGroup && targetTaskId) {
+      orderedIds = moveIdInList(currentIds, draggedId, targetTaskId);
+    } else {
+      const withoutDragged = currentIds.filter((id) => id !== draggedId);
+      if (targetTaskId) {
+        const idx = withoutDragged.indexOf(targetTaskId);
+        withoutDragged.splice(idx === -1 ? withoutDragged.length : idx, 0, draggedId);
+      } else {
+        withoutDragged.push(draggedId);
+      }
+      orderedIds = withoutDragged;
+    }
+
+    const movedTask = isSameGroup
+      ? null
+      : { taskId: draggedId, targetLabelId };
+
+    setActionError(null);
+    try {
+      await reorderTasks(orderedIds, movedTask);
+      await refreshView();
+      onTaskMutated?.();
+    } catch (err) {
+      setActionError(normalizeIpcError(err));
+    }
+  }
+
+  function renderTaskList(tasks: TaskItem[], groupLabelId: string) {
     return (
       <TaskList
         items={tasks}
@@ -115,6 +202,31 @@ export function LabelView({
         }
         onCloseDuePicker={() => setDuePickerTaskId(null)}
         onOpenSettings={onOpenSettings}
+        draggableTasks
+        dragOverTaskId={dragOverTaskId}
+        onTaskDragStart={(item, event) =>
+          handleTaskDragStart(item, groupLabelId, event)
+        }
+        onTaskDragOver={(item, event) => {
+          if (!draggingTask) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.dataTransfer) {
+            event.dataTransfer.dropEffect = 'move';
+          }
+          setDragOverTaskId(item.id);
+        }}
+        onTaskDrop={(item, event) => {
+          if (!draggingTask) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          void commitTaskDrop(groupLabelId, tasks, item.id);
+        }}
+        onTaskDragEnd={clearDragState}
       />
     );
   }
@@ -170,12 +282,28 @@ export function LabelView({
                 {data.directTasks.length > 0 && (
                   <section
                     aria-label={`Direct tasks for ${data.label.name}`}
+                    onDragOver={(event) => {
+                      if (!draggingTask) {
+                        return;
+                      }
+                      event.preventDefault();
+                      if (event.dataTransfer) {
+                        event.dataTransfer.dropEffect = 'move';
+                      }
+                    }}
+                    onDrop={(event) => {
+                      if (!draggingTask) {
+                        return;
+                      }
+                      event.preventDefault();
+                      void commitTaskDrop(data.label.id, data.directTasks, null);
+                    }}
                     className="space-y-1"
                   >
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                       Direct tasks
                     </h3>
-                    {renderTaskList(data.directTasks)}
+                    {renderTaskList(data.directTasks, data.label.id)}
                   </section>
                 )}
 
@@ -183,12 +311,28 @@ export function LabelView({
                   <section
                     key={group.label.id}
                     aria-label={`Label group: ${group.label.name}`}
+                    onDragOver={(event) => {
+                      if (!draggingTask) {
+                        return;
+                      }
+                      event.preventDefault();
+                      if (event.dataTransfer) {
+                        event.dataTransfer.dropEffect = 'move';
+                      }
+                    }}
+                    onDrop={(event) => {
+                      if (!draggingTask) {
+                        return;
+                      }
+                      event.preventDefault();
+                      void commitTaskDrop(group.label.id, group.tasks, null);
+                    }}
                     className="space-y-1"
                   >
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                       {group.label.name}
                     </h3>
-                    {renderTaskList(group.tasks)}
+                    {renderTaskList(group.tasks, group.label.id)}
                   </section>
                 ))}
               </div>
