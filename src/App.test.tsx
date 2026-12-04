@@ -2065,9 +2065,9 @@ describe('App drag-and-drop task and label ordering', () => {
       name: 'Label group: No label',
     });
 
-    // Responsive multi-column grid container wraps the label widgets.
+    // Vertical card group container wraps the label widgets.
     expect(personalWidget).toBeInTheDocument();
-    expect(workWidget.parentElement).toHaveClass('grid', 'grid-cols-1', 'md:grid-cols-2');
+    expect(workWidget.parentElement).toHaveClass('flex', 'flex-col');
     // No label is pinned at the end without a widget reorder handle.
     expect(
       within(noLabelWidget).queryByRole('button', {
@@ -2372,5 +2372,88 @@ describe('App drag-and-drop task and label ordering', () => {
         orderedLabelIds: ['lbl-personal', 'lbl-work'],
       });
     });
+  });
+
+  it('renders horizontal label-group cards in Upcoming and All Tasks views', async () => {
+    const labels = [
+      {
+        id: 'lbl-work',
+        name: 'Work',
+        parentId: null,
+        sortOrder: 0,
+        createdAt: '2026-12-03T09:00:00Z',
+        archivedAt: null,
+      },
+    ];
+    const tasks = [
+      {
+        id: 't-1',
+        title: 'Upcoming work task',
+        labelId: 'lbl-work',
+        labelName: 'Work',
+        dueDate: '2026-12-05',
+        sortOrder: 0,
+        createdAt: '2026-12-03T09:00:00Z',
+        resolvedAt: null,
+        isCompleted: false,
+      },
+      {
+        id: 't-2',
+        title: 'Unlabeled upcoming task',
+        labelId: null,
+        labelName: null,
+        dueDate: '2026-12-06',
+        sortOrder: 1,
+        createdAt: '2026-12-03T09:01:00Z',
+        resolvedAt: null,
+        isCompleted: false,
+      },
+    ];
+
+    mockedInvoke.mockImplementation(async (command: string) => {
+      if (command === 'get_app_health') {
+        return { ...readyHealth, schemaVersion: 4 };
+      }
+      if (command === 'list_labels') {
+        return labels;
+      }
+      if (command === 'list_today_tasks') {
+        return {
+          date: '2026-12-03',
+          today: '2026-12-03',
+          canEdit: true,
+          entries: [],
+          carryForwardPrompt: null,
+        };
+      }
+      if (command === 'list_upcoming_tasks' || command === 'list_all_tasks') {
+        return tasks;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    await screen.findByLabelText('Add a task for Today');
+
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Upcoming' }));
+
+    const upcomingSection = await screen.findByLabelText('Upcoming tasks');
+    const upcomingWorkCard = await within(upcomingSection).findByRole('region', {
+      name: 'Label group: Work',
+    });
+    expect(
+      within(upcomingSection).getByRole('region', {
+        name: 'Label group: No label',
+      }),
+    ).toBeInTheDocument();
+    expect(upcomingWorkCard.parentElement).toHaveClass('flex', 'flex-col');
+
+    fireEvent.click(within(nav).getByRole('button', { name: 'All Tasks' }));
+    const allTasksSection = await screen.findByLabelText('All tasks');
+    const allWorkCard = await within(allTasksSection).findByRole('region', {
+      name: 'Label group: Work',
+    });
+    expect(allWorkCard.parentElement).toHaveClass('flex', 'flex-col');
   });
 });

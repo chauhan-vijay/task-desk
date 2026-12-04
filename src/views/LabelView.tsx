@@ -278,7 +278,7 @@ export function LabelView({
                 No tasks assigned to {data.label.name}.
               </p>
             ) : (
-              <div className="space-y-5">
+              <div className="flex flex-col gap-4">
                 {data.directTasks.length > 0 && (
                   <section
                     aria-label={`Direct tasks for ${data.label.name}`}
@@ -298,11 +298,16 @@ export function LabelView({
                       event.preventDefault();
                       void commitTaskDrop(data.label.id, data.directTasks, null);
                     }}
-                    className="space-y-1"
+                    className="flex flex-col rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs"
                   >
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Direct tasks
-                    </h3>
+                    <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                      <h3 className="min-w-0 truncate text-xs font-semibold uppercase tracking-wide text-slate-600">
+                        Direct tasks
+                      </h3>
+                      <span className="shrink-0 text-[11px] font-mono text-slate-400">
+                        {data.directTasks.length}
+                      </span>
+                    </div>
                     {renderTaskList(data.directTasks, data.label.id)}
                   </section>
                 )}
@@ -327,11 +332,16 @@ export function LabelView({
                       event.preventDefault();
                       void commitTaskDrop(group.label.id, group.tasks, null);
                     }}
-                    className="space-y-1"
+                    className="flex flex-col rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs"
                   >
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      {group.label.name}
-                    </h3>
+                    <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                      <h3 className="min-w-0 truncate text-xs font-semibold uppercase tracking-wide text-slate-600">
+                        {group.label.name}
+                      </h3>
+                      <span className="shrink-0 text-[11px] font-mono text-slate-400">
+                        {group.tasks.length}
+                      </span>
+                    </div>
                     {renderTaskList(group.tasks, group.label.id)}
                   </section>
                 ))}

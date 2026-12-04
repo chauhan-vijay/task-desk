@@ -1,19 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { DragEvent, KeyboardEvent } from 'react';
+import type { KeyboardEvent } from 'react';
 import { DatePickerPopover } from '../components/DatePickerPopover';
+import {
+  groupItemsByLabel,
+  LabelGroupBoard,
+} from '../components/LabelGroupBoard';
+import type { LabelWidgetGroup } from '../components/LabelGroupBoard';
 import { LabelDropdown } from '../components/LabelDropdown';
-import { TaskList } from '../components/TaskList';
 import type { TaskRowItem } from '../components/TaskRow';
 import type { AppError } from '../services/ipc';
 import { normalizeIpcError } from '../services/ipc';
 import type { Label } from '../services/labels';
-import {
-  flattenLabelTree,
-  listLabels,
-  reorderLabels,
-  resolveLabelDisplayName,
-  VIRTUAL_NO_LABEL,
-} from '../services/labels';
+import { flattenLabelTree, listLabels } from '../services/labels';
 import type { TaskDayEntry, TodayLedger } from '../services/ledger';
 import {
   confirmCarryForward,
@@ -28,25 +26,6 @@ import {
   updateTaskEntryLabel,
   updateTaskEntryTitle,
 } from '../services/ledger';
-
-const TASK_DRAG_MIME = 'application/x-task-desk-task';
-const WIDGET_DRAG_MIME = 'application/x-task-desk-label-widget';
-
-function moveIdInList(
-  ids: string[],
-  draggedId: string,
-  targetId: string,
-): string[] {
-  const fromIdx = ids.indexOf(draggedId);
-  const toIdx = ids.indexOf(targetId);
-  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) {
-    return ids;
-  }
-  const next = [...ids];
-  const [moved] = next.splice(fromIdx, 1);
-  next.splice(toIdx, 0, moved);
-  return next;
-}
 
 interface TodayViewProps {
   initialLedger: TodayLedger;
@@ -82,16 +61,6 @@ export function TodayView({
   const [duePickerEntryId, setDuePickerEntryId] = useState<string | null>(null);
   const [quickAddDueOpen, setQuickAddDueOpen] = useState(false);
   const [actionError, setActionError] = useState<AppError | null>(null);
-  const [draggingTask, setDraggingTask] = useState<{
-    entryId: string;
-    sourceGroupKey: string;
-  } | null>(null);
-  const [draggingWidget, setDraggingWidget] = useState<{
-    labelId: string;
-    parentId: string | null;
-  } | null>(null);
-  const [dragOverTaskId, setDragOverTaskId] = useState<string | null>(null);
-  const [dragOverGroupKey, setDragOverGroupKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const lastRefreshTokenRef = useRef<number>(refreshToken);
 
@@ -401,158 +370,49 @@ export function TodayView({
     [orderedLabels],
   );
 
-  const groupedEntries = useMemo(() => {
-    const NO_LABEL_KEY = '__NO_LABEL__';
-    const byLabel = new Map<string, TaskDayEntry[]>();
-    for (const entry of visibleEntries) {
-      const key = entry.labelIdSnapshot ?? NO_LABEL_KEY;
-      const bucket = byLabel.get(key);
-      if (bucket) {
-        bucket.push(entry);
-      } else {
-        byLabel.set(key, [entry]);
-      }
-    }
-
-    const groups: Array<{
-      key: string;
-      name: string;
-      labelId: string | null;
-      parentId: string | null;
-      isReorderableWidget: boolean;
-      entries: TaskDayEntry[];
-    }> = [];
-    const seen = new Set<string>();
-
-    for (const item of orderedLabels) {
-      const bucket = byLabel.get(item.label.id);
-      if (bucket && bucket.length > 0) {
-        groups.push({
-          key: item.label.id,
-          name: item.path,
-          labelId: item.label.id,
-          parentId: item.label.parentId,
-          isReorderableWidget: true,
-          entries: bucket,
-        });
-      }
-      seen.add(item.label.id);
-    }
-
-    for (const [key, bucket] of byLabel.entries()) {
-      if (key === NO_LABEL_KEY || seen.has(key) || bucket.length === 0) {
-        continue;
-      }
-      groups.push({
-        key,
-        name: resolveLabelDisplayName(bucket[0].labelName),
-        labelId: key,
-        parentId: null,
-        isReorderableWidget: false,
-        entries: bucket,
-      });
-    }
-
-    const noLabelBucket = byLabel.get(NO_LABEL_KEY);
-    if (noLabelBucket && noLabelBucket.length > 0) {
-      groups.push({
-        key: NO_LABEL_KEY,
-        name: VIRTUAL_NO_LABEL,
-        labelId: null,
-        parentId: null,
-        isReorderableWidget: false,
-        entries: noLabelBucket,
-      });
-    }
-
-    return groups;
+  const groupedEntries = useMemo<LabelWidgetGroup<TaskRowItem>[]>(() => {
+    const rowItems: TaskRowItem[] = visibleEntries.map((entry) => ({
+      id: entry.id,
+      title: entry.titleSnapshot,
+      isCompleted: entry.status === 'completed',
+      dueDate: entry.dueDate,
+      labelId: entry.labelIdSnapshot,
+      labelName: entry.labelName,
+    }));
+    return groupItemsByLabel(
+      rowItems,
+      orderedLabels,
+      (item) => item.labelId,
+      (item) => item.labelName,
+    );
   }, [orderedLabels, visibleEntries]);
 
-  function clearDragState() {
-    setDraggingTask(null);
-    setDraggingWidget(null);
-    setDragOverTaskId(null);
-    setDragOverGroupKey(null);
-  }
-
-  function handleTaskDragStart(
-    item: TaskRowItem,
-    groupKey: string,
-    event: DragEvent<HTMLElement>,
-  ) {
-    if (!canEdit) {
-      return;
-    }
-    setDraggingWidget(null);
-    setDraggingTask({ entryId: item.id, sourceGroupKey: groupKey });
-    event.dataTransfer?.setData(TASK_DRAG_MIME, item.id);
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move';
-    }
-  }
-
-  function handleWidgetDragStart(
-    group: (typeof groupedEntries)[number],
-    event: DragEvent<HTMLElement>,
-  ) {
-    if (!canEdit || !group.isReorderableWidget || !group.labelId) {
-      return;
-    }
-    setDraggingTask(null);
-    setDraggingWidget({ labelId: group.labelId, parentId: group.parentId });
-    event.dataTransfer?.setData(WIDGET_DRAG_MIME, group.labelId);
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move';
-    }
-  }
-
-  async function commitTaskDrop(
-    targetGroup: (typeof groupedEntries)[number],
-    targetEntryId: string | null,
-  ) {
-    if (!canEdit || !draggingTask) {
-      return;
-    }
-    const { entryId: draggedId, sourceGroupKey } = draggingTask;
-    clearDragState();
-
-    const isSameGroup = sourceGroupKey === targetGroup.key;
-    if (isSameGroup && (!targetEntryId || targetEntryId === draggedId)) {
-      return;
-    }
-
-    const currentIds = targetGroup.entries.map((entry) => entry.id);
-    let orderedEntryIds: string[];
-    if (isSameGroup && targetEntryId) {
-      orderedEntryIds = moveIdInList(currentIds, draggedId, targetEntryId);
-    } else {
-      const withoutDragged = currentIds.filter((id) => id !== draggedId);
-      if (targetEntryId) {
-        const idx = withoutDragged.indexOf(targetEntryId);
-        withoutDragged.splice(idx === -1 ? withoutDragged.length : idx, 0, draggedId);
-      } else {
-        withoutDragged.push(draggedId);
-      }
-      orderedEntryIds = withoutDragged;
-    }
-
-    const movedEntry = isSameGroup
-      ? null
-      : { entryId: draggedId, targetLabelId: targetGroup.labelId };
+  async function handleReorderTaskDrop({
+    orderedIds,
+    movedItemId,
+    targetLabelId,
+  }: {
+    orderedIds: string[];
+    movedItemId: string | null;
+    targetLabelId: string | null;
+  }) {
+    const movedEntry = movedItemId
+      ? { entryId: movedItemId, targetLabelId }
+      : null;
     const previousLedger = ledger;
-    const orderById = new Map(orderedEntryIds.map((id, idx) => [id, idx]));
-    const targetLabelObj = targetGroup.labelId
-      ? labels.find((l) => l.id === targetGroup.labelId) ?? null
+    const orderById = new Map(orderedIds.map((id, idx) => [id, idx]));
+    const targetLabelObj = targetLabelId
+      ? labels.find((l) => l.id === targetLabelId) ?? null
       : null;
 
     setActionError(null);
     setLedger((prev) => {
       const updated = prev.entries.map((entry) => {
         const nextSort = orderById.get(entry.id);
-        if (entry.id === draggedId && movedEntry) {
+        if (entry.id === movedItemId && movedEntry) {
           return {
             ...entry,
-            labelIdSnapshot: targetGroup.labelId,
+            labelIdSnapshot: targetLabelId,
             labelName: targetLabelObj ? targetLabelObj.name : null,
             sortOrder: nextSort ?? entry.sortOrder,
           };
@@ -564,63 +424,9 @@ export function TodayView({
     });
 
     try {
-      await reorderDayEntries(ledger.date, orderedEntryIds, movedEntry);
+      await reorderDayEntries(ledger.date, orderedIds, movedEntry);
     } catch (err) {
       setLedger(previousLedger);
-      setActionError(normalizeIpcError(err));
-    }
-  }
-
-  async function commitWidgetDrop(targetGroup: (typeof groupedEntries)[number]) {
-    if (
-      !canEdit ||
-      !draggingWidget ||
-      !targetGroup.isReorderableWidget ||
-      !targetGroup.labelId
-    ) {
-      clearDragState();
-      return;
-    }
-    const { labelId: draggedLabelId, parentId: draggedParentId } = draggingWidget;
-    clearDragState();
-
-    if (
-      draggedLabelId === targetGroup.labelId ||
-      draggedParentId !== targetGroup.parentId
-    ) {
-      return;
-    }
-
-    const siblingIds = labels
-      .filter((l) => (l.parentId ?? null) === targetGroup.parentId)
-      .sort((a, b) => a.sortOrder - b.sortOrder)
-      .map((l) => l.id);
-    const orderedIds = moveIdInList(
-      siblingIds,
-      draggedLabelId,
-      targetGroup.labelId,
-    );
-    if (orderedIds.every((id, idx) => id === siblingIds[idx])) {
-      return;
-    }
-
-    const previousLabels = labels;
-    const orderById = new Map(orderedIds.map((id, idx) => [id, idx]));
-
-    setActionError(null);
-    setLabels((prev) => {
-      const next = prev.map((item) => {
-        const nextOrder = orderById.get(item.id);
-        return nextOrder !== undefined ? { ...item, sortOrder: nextOrder } : item;
-      });
-      next.sort((a, b) => a.sortOrder - b.sortOrder);
-      return next;
-    });
-
-    try {
-      await reorderLabels(targetGroup.parentId, orderedIds);
-    } catch (err) {
-      setLabels(previousLabels);
       setActionError(normalizeIpcError(err));
     }
   }
@@ -772,152 +578,35 @@ export function TodayView({
               : `All tasks for ${isToday ? 'Today' : ledger.date} are completed.`}
           </p>
         ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {groupedEntries.map((group) => {
-              const isWidgetDropTarget = dragOverGroupKey === group.key;
-              return (
-                <section
-                  key={group.key}
-                  aria-label={`Label group: ${group.name}`}
-                  onDragOver={(event) => {
-                    if (!canEdit) {
-                      return;
-                    }
-                    const canAcceptWidget =
-                      !!draggingWidget &&
-                      group.isReorderableWidget &&
-                      draggingWidget.labelId !== group.labelId &&
-                      draggingWidget.parentId === group.parentId;
-                    if (draggingTask || canAcceptWidget) {
-                      event.preventDefault();
-                      if (event.dataTransfer) {
-                        event.dataTransfer.dropEffect = 'move';
-                      }
-                      setDragOverGroupKey(group.key);
-                    }
-                  }}
-                  onDrop={(event) => {
-                    if (!canEdit) {
-                      return;
-                    }
-                    event.preventDefault();
-                    if (draggingTask) {
-                      void commitTaskDrop(group, null);
-                    } else if (draggingWidget) {
-                      void commitWidgetDrop(group);
-                    }
-                  }}
-                  className={`group/widget flex flex-col rounded-xl border bg-white p-3.5 shadow-xs transition-colors ${
-                    isWidgetDropTarget
-                      ? 'border-slate-400 ring-2 ring-slate-200'
-                      : 'border-slate-200'
-                  }`}
-                >
-                  <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                      {canEdit && group.isReorderableWidget && (
-                        <button
-                          type="button"
-                          aria-label={`Reorder label group ${group.name}`}
-                          title="Drag to reorder label group"
-                          draggable
-                          onDragStart={(event) =>
-                            handleWidgetDragStart(group, event)
-                          }
-                          onDragEnd={clearDragState}
-                          className="shrink-0 cursor-grab rounded p-0.5 text-slate-400 opacity-0 transition-opacity hover:text-slate-600 focus:opacity-100 focus:outline-none group-hover/widget:opacity-100 group-focus-within/widget:opacity-100 active:cursor-grabbing"
-                        >
-                          <svg
-                            xmlns="http://www.w3.org/2000/svg"
-                            viewBox="0 0 16 16"
-                            fill="currentColor"
-                            className="h-3.5 w-3.5"
-                            aria-hidden="true"
-                          >
-                            <circle cx="5.5" cy="3.5" r="1.25" />
-                            <circle cx="10.5" cy="3.5" r="1.25" />
-                            <circle cx="5.5" cy="8" r="1.25" />
-                            <circle cx="10.5" cy="8" r="1.25" />
-                            <circle cx="5.5" cy="12.5" r="1.25" />
-                            <circle cx="10.5" cy="12.5" r="1.25" />
-                          </svg>
-                        </button>
-                      )}
-                      <h3 className="min-w-0 truncate text-xs font-semibold uppercase tracking-wide text-slate-600">
-                        {group.name}
-                      </h3>
-                    </div>
-                    <span className="shrink-0 text-[11px] font-mono text-slate-400">
-                      {group.entries.length}
-                    </span>
-                  </div>
-                  <TaskList
-                    items={group.entries.map((entry) => ({
-                      id: entry.id,
-                      title: entry.titleSnapshot,
-                      isCompleted: entry.status === 'completed',
-                      dueDate: entry.dueDate,
-                      labelId: entry.labelIdSnapshot,
-                      labelName: entry.labelName,
-                    }))}
-                    labels={labels}
-                    labelPathById={labelPathById}
-                    today={today}
-                    canEdit={canEdit}
-                    editingId={editingEntryId}
-                    duePickerId={duePickerEntryId}
-                    onStartEdit={(item) => {
-                      const entry = group.entries.find((e) => e.id === item.id);
-                      if (entry) {
-                        startEditing(entry);
-                      }
-                    }}
-                    onCancelEdit={cancelEditing}
-                    onSaveEdit={(item, next) => saveEdit(item.id, next)}
-                    onToggleCompletion={(id) => handleToggleCompletion(id)}
-                    onUpdateDueDate={(id, dueDate) =>
-                      handleUpdateDueDate(id, dueDate)
-                    }
-                    onUpdateLabel={(id, labelId) =>
-                      handleUpdateLabel(id, labelId)
-                    }
-                    onDelete={(id) => handleDeleteEntry(id)}
-                    onToggleDuePicker={(id) =>
-                      setDuePickerEntryId((prev) => (prev === id ? null : id))
-                    }
-                    onCloseDuePicker={() => setDuePickerEntryId(null)}
-                    onOpenSettings={onOpenSettings}
-                    draggableTasks={canEdit}
-                    dragOverTaskId={dragOverTaskId}
-                    onTaskDragStart={(item, event) =>
-                      handleTaskDragStart(item, group.key, event)
-                    }
-                    onTaskDragOver={(item, event) => {
-                      if (!canEdit || !draggingTask) {
-                        return;
-                      }
-                      event.preventDefault();
-                      event.stopPropagation();
-                      if (event.dataTransfer) {
-                        event.dataTransfer.dropEffect = 'move';
-                      }
-                      setDragOverTaskId(item.id);
-                      setDragOverGroupKey(group.key);
-                    }}
-                    onTaskDrop={(item, event) => {
-                      if (!canEdit || !draggingTask) {
-                        return;
-                      }
-                      event.preventDefault();
-                      event.stopPropagation();
-                      void commitTaskDrop(group, item.id);
-                    }}
-                    onTaskDragEnd={clearDragState}
-                  />
-                </section>
-              );
-            })}
-          </div>
+          <LabelGroupBoard
+            groups={groupedEntries}
+            labels={labels}
+            labelPathById={labelPathById}
+            today={today}
+            canEdit={canEdit}
+            editingId={editingEntryId}
+            duePickerId={duePickerEntryId}
+            onStartEdit={(item) => {
+              const entry = entries.find((e) => e.id === item.id);
+              if (entry) {
+                startEditing(entry);
+              }
+            }}
+            onCancelEdit={cancelEditing}
+            onSaveEdit={(item, next) => saveEdit(item.id, next)}
+            onToggleCompletion={(id) => handleToggleCompletion(id)}
+            onUpdateDueDate={(id, dueDate) => handleUpdateDueDate(id, dueDate)}
+            onUpdateLabel={(id, labelId) => handleUpdateLabel(id, labelId)}
+            onDelete={(id) => handleDeleteEntry(id)}
+            onToggleDuePicker={(id) =>
+              setDuePickerEntryId((prev) => (prev === id ? null : id))
+            }
+            onCloseDuePicker={() => setDuePickerEntryId(null)}
+            onOpenSettings={onOpenSettings}
+            onLabelsReordered={setLabels}
+            onReorderTaskDrop={handleReorderTaskDrop}
+            onError={setActionError}
+          />
         )}
         </div>
       </div>

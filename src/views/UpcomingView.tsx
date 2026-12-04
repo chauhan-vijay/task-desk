@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { TaskList } from '../components/TaskList';
+import {
+  groupItemsByLabel,
+  LabelGroupBoard,
+} from '../components/LabelGroupBoard';
+import type { TaskRowItem } from '../components/TaskRow';
 import type { AppError } from '../services/ipc';
 import { normalizeIpcError } from '../services/ipc';
 import type { Label } from '../services/labels';
 import { flattenLabelTree, listLabels } from '../services/labels';
 import type { TaskItem } from '../services/ledger';
-import { listUpcomingTasks } from '../services/ledger';
+import { listUpcomingTasks, reorderTasks } from '../services/ledger';
 import { useTaskViewMutations } from './useTaskViewMutations';
 
 interface UpcomingViewProps {
@@ -78,13 +82,43 @@ export function UpcomingView({
     };
   }, []);
 
-  const labelPathById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const item of flattenLabelTree(labels)) {
-      map.set(item.label.id, item.path);
+  const orderedLabels = useMemo(() => flattenLabelTree(labels), [labels]);
+  const labelPathById = useMemo(
+    () => new Map(orderedLabels.map((item) => [item.label.id, item.path])),
+    [orderedLabels],
+  );
+  const groupedTasks = useMemo(
+    () =>
+      groupItemsByLabel<TaskRowItem>(
+        tasks,
+        orderedLabels,
+        (item) => item.labelId,
+        (item) => item.labelName,
+      ),
+    [tasks, orderedLabels],
+  );
+
+  async function handleReorderTaskDrop({
+    orderedIds,
+    movedItemId,
+    targetLabelId,
+  }: {
+    orderedIds: string[];
+    movedItemId: string | null;
+    targetLabelId: string | null;
+  }) {
+    setActionError(null);
+    try {
+      await reorderTasks(
+        orderedIds,
+        movedItemId ? { taskId: movedItemId, targetLabelId } : null,
+      );
+      await refreshTasks();
+      onTaskMutated?.();
+    } catch (err) {
+      setActionError(normalizeIpcError(err));
     }
-    return map;
-  }, [labels]);
+  }
 
   return (
     <section
@@ -126,8 +160,8 @@ export function UpcomingView({
             No open tasks due in the next 30 days.
           </p>
         ) : (
-          <TaskList
-            items={tasks}
+          <LabelGroupBoard
+            groups={groupedTasks}
             labels={labels}
             labelPathById={labelPathById}
             today={today}
@@ -155,6 +189,9 @@ export function UpcomingView({
             }
             onCloseDuePicker={() => setDuePickerTaskId(null)}
             onOpenSettings={onOpenSettings}
+            onLabelsReordered={setLabels}
+            onReorderTaskDrop={handleReorderTaskDrop}
+            onError={setActionError}
           />
         )}
       </div>
