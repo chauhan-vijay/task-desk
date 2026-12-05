@@ -282,6 +282,68 @@ pub fn restore_label(conn: &Connection, id: &str) -> Result<LabelDto, AppError> 
     Ok(label)
 }
 
+/// Atomically reorders all active sibling labels sharing `parent_id` (`None` for root labels).
+pub fn reorder_labels(
+    conn: &mut Connection,
+    parent_id: Option<&str>,
+    ordered_label_ids: &[String],
+) -> Result<(), AppError> {
+    let normalized_parent_id = parent_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(pid) = normalized_parent_id {
+        require_active_label(conn, pid, "Parent")?;
+    }
+
+    let mut seen = HashSet::with_capacity(ordered_label_ids.len());
+    let mut validated_ids = Vec::with_capacity(ordered_label_ids.len());
+    for raw in ordered_label_ids {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::validation("Label ID must not be empty"));
+        }
+        if !seen.insert(trimmed.to_string()) {
+            return Err(AppError::validation(format!(
+                "Duplicate label ID '{trimmed}' in reorder request"
+            )));
+        }
+        validated_ids.push(trimmed.to_string());
+    }
+
+    let sibling_ids: HashSet<String> = match normalized_parent_id {
+        Some(pid) => {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM labels WHERE parent_id = ?1 AND archived_at IS NULL",
+            )?;
+            let rows = stmt.query_map([pid], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<HashSet<String>, _>>()?
+        }
+        None => {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM labels WHERE parent_id IS NULL AND archived_at IS NULL",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<HashSet<String>, _>>()?
+        }
+    };
+
+    if validated_ids.len() != sibling_ids.len()
+        || !validated_ids.iter().all(|id| sibling_ids.contains(id))
+    {
+        return Err(AppError::validation(
+            "Ordered label IDs must match all active sibling labels for the target parent",
+        ));
+    }
+
+    let tx = conn.transaction()?;
+    for (idx, id) in validated_ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE labels SET sort_order = ?1 WHERE id = ?2",
+            rusqlite::params![idx as i64, id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,5 +599,62 @@ mod tests {
         assert!(active_after_restore.contains(&root_a.id));
         assert!(active_after_restore.contains(&child.id));
         assert!(active_after_restore.contains(&grandchild.id));
+    }
+
+    #[test]
+    fn reorder_labels_persists_sibling_order_and_rejects_invalid_sets() {
+        let (_dir, mut conn) = setup_db();
+
+        let root_a = create_label(&conn, "Alpha", None).unwrap();
+        let root_b = create_label(&conn, "Beta", None).unwrap();
+        let child_1 = create_label(&conn, "Child 1", Some(&root_a.id)).unwrap();
+        let child_2 = create_label(&conn, "Child 2", Some(&root_a.id)).unwrap();
+        let archived = create_label(&conn, "Archived", None).unwrap();
+        archive_label(&conn, &archived.id).unwrap();
+
+        // Reorder root siblings.
+        reorder_labels(&mut conn, None, &[root_b.id.clone(), root_a.id.clone()])
+            .expect("reorder root labels");
+        let roots: Vec<String> = list_labels(&conn)
+            .unwrap()
+            .into_iter()
+            .filter(|l| l.parent_id.is_none())
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(roots, vec![root_b.id.clone(), root_a.id.clone()]);
+
+        // Reorder child siblings under root_a.
+        reorder_labels(
+            &mut conn,
+            Some(&root_a.id),
+            &[child_2.id.clone(), child_1.id.clone()],
+        )
+        .expect("reorder child labels");
+        let children: Vec<String> = list_labels(&conn)
+            .unwrap()
+            .into_iter()
+            .filter(|l| l.parent_id.as_deref() == Some(root_a.id.as_str()))
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(children, vec![child_2.id.clone(), child_1.id.clone()]);
+
+        // Cross-parent, duplicate, archived, or incomplete sets are rejected.
+        let cross_err =
+            reorder_labels(&mut conn, None, &[root_a.id.clone(), child_1.id.clone()])
+                .expect_err("cross-parent");
+        assert_eq!(cross_err.code, "VALIDATION_ERROR");
+
+        let dup_err =
+            reorder_labels(&mut conn, None, &[root_a.id.clone(), root_a.id.clone()])
+                .expect_err("duplicate");
+        assert_eq!(dup_err.code, "VALIDATION_ERROR");
+
+        let archived_err = reorder_labels(
+            &mut conn,
+            None,
+            &[root_a.id.clone(), root_b.id.clone(), archived.id.clone()],
+        )
+        .expect_err("archived");
+        assert_eq!(archived_err.code, "VALIDATION_ERROR");
     }
 }

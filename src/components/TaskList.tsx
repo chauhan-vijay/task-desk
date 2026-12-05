@@ -1,3 +1,4 @@
+import type { DragEvent } from 'react';
 import type { Label } from '../services/labels';
 import type { TaskRowItem } from './TaskRow';
 import { TaskRow } from './TaskRow';
@@ -24,6 +25,12 @@ interface TaskListProps {
   onToggleDuePicker: (id: string) => void;
   onCloseDuePicker: () => void;
   onOpenSettings?: () => void;
+  draggableTasks?: boolean;
+  dragOverTaskId?: string | null;
+  onTaskDragStart?: (item: TaskRowItem, event: DragEvent<HTMLElement>) => void;
+  onTaskDragOver?: (item: TaskRowItem, event: DragEvent<HTMLLIElement>) => void;
+  onTaskDrop?: (item: TaskRowItem, event: DragEvent<HTMLLIElement>) => void;
+  onTaskDragEnd?: () => void;
 }
 
 /**
@@ -48,6 +55,12 @@ export function TaskList({
   onToggleDuePicker,
   onCloseDuePicker,
   onOpenSettings,
+  draggableTasks = false,
+  dragOverTaskId = null,
+  onTaskDragStart,
+  onTaskDragOver,
+  onTaskDrop,
+  onTaskDragEnd,
 }: TaskListProps) {
   return (
     <ul className="divide-y divide-slate-100">
@@ -72,6 +85,18 @@ export function TaskList({
           onToggleDuePicker={() => onToggleDuePicker(item.id)}
           onCloseDuePicker={onCloseDuePicker}
           onOpenSettings={onOpenSettings}
+          draggable={draggableTasks}
+          isDragOver={dragOverTaskId === item.id}
+          onDragStart={
+            onTaskDragStart
+              ? (event) => onTaskDragStart(item, event)
+              : undefined
+          }
+          onDragOver={
+            onTaskDragOver ? (event) => onTaskDragOver(item, event) : undefined
+          }
+          onDrop={onTaskDrop ? (event) => onTaskDrop(item, event) : undefined}
+          onDragEnd={onTaskDragEnd}
         />
       ))}
     </ul>

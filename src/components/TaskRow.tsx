@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { DragEvent } from 'react';
 import type { Label } from '../services/labels';
 import { DatePickerPopover } from './DatePickerPopover';
 import { LabelDropdown } from './LabelDropdown';
@@ -35,6 +36,12 @@ interface TaskRowProps {
   onToggleDuePicker: () => void;
   onCloseDuePicker: () => void;
   onOpenSettings?: () => void;
+  draggable?: boolean;
+  isDragOver?: boolean;
+  onDragStart?: (event: DragEvent<HTMLElement>) => void;
+  onDragOver?: (event: DragEvent<HTMLLIElement>) => void;
+  onDrop?: (event: DragEvent<HTMLLIElement>) => void;
+  onDragEnd?: () => void;
 }
 
 export function TaskRow({
@@ -56,6 +63,12 @@ export function TaskRow({
   onToggleDuePicker,
   onCloseDuePicker,
   onOpenSettings,
+  draggable = false,
+  isDragOver = false,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
 }: TaskRowProps) {
   const [editingTitle, setEditingTitle] = useState(item.title);
   const [editingDueDate, setEditingDueDate] = useState(item.dueDate ?? '');
@@ -122,7 +135,14 @@ export function TaskRow({
     (item.labelId && labelPathById?.get(item.labelId)) || item.labelName;
 
   return (
-    <li className="relative py-2">
+    <li
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
+      className={`group relative py-2 transition-colors ${
+        isDragOver ? 'rounded bg-slate-50 ring-1 ring-slate-300' : ''
+      }`}
+    >
       {isEditing ? (
         <div className="flex items-center gap-2">
           <input
@@ -186,6 +206,35 @@ export function TaskRow({
         </div>
       ) : (
         <div className="flex items-center gap-2.5">
+          {draggable && canEdit && (
+            <button
+              type="button"
+              aria-label={`Reorder ${item.title}`}
+              title="Drag to reorder"
+              draggable
+              onDragStart={(event) => {
+                event.stopPropagation();
+                onDragStart?.(event);
+              }}
+              onDragEnd={onDragEnd}
+              className="shrink-0 cursor-grab rounded p-0.5 text-slate-400 opacity-0 transition-opacity hover:text-slate-600 focus:opacity-100 focus:outline-none group-hover:opacity-100 group-focus-within:opacity-100 active:cursor-grabbing"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 16 16"
+                fill="currentColor"
+                className="h-3.5 w-3.5"
+                aria-hidden="true"
+              >
+                <circle cx="5.5" cy="3.5" r="1.25" />
+                <circle cx="10.5" cy="3.5" r="1.25" />
+                <circle cx="5.5" cy="8" r="1.25" />
+                <circle cx="10.5" cy="8" r="1.25" />
+                <circle cx="5.5" cy="12.5" r="1.25" />
+                <circle cx="10.5" cy="12.5" r="1.25" />
+              </svg>
+            </button>
+          )}
           <input
             type="checkbox"
             aria-label={

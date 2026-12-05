@@ -7,6 +7,7 @@ import {
   listArchivedLabels,
   listLabels,
   renameLabel,
+  reorderLabels,
   reparentLabel,
   resolveLabelDisplayName,
   restoreLabel,
@@ -176,5 +177,14 @@ describe('labels IPC service', () => {
       { path: 'Support Ticket', depth: 0 },
       { path: 'Support Ticket -> Gateway', depth: 1 },
     ]);
+  });
+
+  it('reorders sibling labels via typed IPC wrapper', async () => {
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await reorderLabels(null, ['lbl-2', 'lbl-1']);
+    expect(mockedInvoke).toHaveBeenCalledWith('reorder_labels', {
+      parentId: null,
+      orderedLabelIds: ['lbl-2', 'lbl-1'],
+    });
   });
 });

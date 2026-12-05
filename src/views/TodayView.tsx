@@ -1,17 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { DatePickerPopover } from '../components/DatePickerPopover';
+import {
+  groupItemsByLabel,
+  LabelGroupBoard,
+} from '../components/LabelGroupBoard';
+import type { LabelWidgetGroup } from '../components/LabelGroupBoard';
 import { LabelDropdown } from '../components/LabelDropdown';
-import { TaskList } from '../components/TaskList';
+import type { TaskRowItem } from '../components/TaskRow';
 import type { AppError } from '../services/ipc';
 import { normalizeIpcError } from '../services/ipc';
 import type { Label } from '../services/labels';
-import {
-  flattenLabelTree,
-  listLabels,
-  resolveLabelDisplayName,
-  VIRTUAL_NO_LABEL,
-} from '../services/labels';
+import { flattenLabelTree, listLabels } from '../services/labels';
 import type { TaskDayEntry, TodayLedger } from '../services/ledger';
 import {
   confirmCarryForward,
@@ -20,6 +20,7 @@ import {
   dismissCarryForward,
   getLedgerForDate,
   listTodayTasks,
+  reorderDayEntries,
   toggleTaskEntryCompletion,
   updateTaskEntryDueDate,
   updateTaskEntryLabel,
@@ -369,53 +370,66 @@ export function TodayView({
     [orderedLabels],
   );
 
-  const groupedEntries = useMemo(() => {
-    const NO_LABEL_KEY = '__NO_LABEL__';
-    const byLabel = new Map<string, TaskDayEntry[]>();
-    for (const entry of visibleEntries) {
-      const key = entry.labelIdSnapshot ?? NO_LABEL_KEY;
-      const bucket = byLabel.get(key);
-      if (bucket) {
-        bucket.push(entry);
-      } else {
-        byLabel.set(key, [entry]);
-      }
-    }
-
-    const groups: Array<{ key: string; name: string; entries: TaskDayEntry[] }> =
-      [];
-    const seen = new Set<string>();
-
-    for (const item of orderedLabels) {
-      const bucket = byLabel.get(item.label.id);
-      if (bucket && bucket.length > 0) {
-        groups.push({ key: item.label.id, name: item.path, entries: bucket });
-      }
-      seen.add(item.label.id);
-    }
-
-    for (const [key, bucket] of byLabel.entries()) {
-      if (key === NO_LABEL_KEY || seen.has(key) || bucket.length === 0) {
-        continue;
-      }
-      groups.push({
-        key,
-        name: resolveLabelDisplayName(bucket[0].labelName),
-        entries: bucket,
-      });
-    }
-
-    const noLabelBucket = byLabel.get(NO_LABEL_KEY);
-    if (noLabelBucket && noLabelBucket.length > 0) {
-      groups.push({
-        key: NO_LABEL_KEY,
-        name: VIRTUAL_NO_LABEL,
-        entries: noLabelBucket,
-      });
-    }
-
-    return groups;
+  const groupedEntries = useMemo<LabelWidgetGroup<TaskRowItem>[]>(() => {
+    const rowItems: TaskRowItem[] = visibleEntries.map((entry) => ({
+      id: entry.id,
+      title: entry.titleSnapshot,
+      isCompleted: entry.status === 'completed',
+      dueDate: entry.dueDate,
+      labelId: entry.labelIdSnapshot,
+      labelName: entry.labelName,
+    }));
+    return groupItemsByLabel(
+      rowItems,
+      orderedLabels,
+      (item) => item.labelId,
+      (item) => item.labelName,
+    );
   }, [orderedLabels, visibleEntries]);
+
+  async function handleReorderTaskDrop({
+    orderedIds,
+    movedItemId,
+    targetLabelId,
+  }: {
+    orderedIds: string[];
+    movedItemId: string | null;
+    targetLabelId: string | null;
+  }) {
+    const movedEntry = movedItemId
+      ? { entryId: movedItemId, targetLabelId }
+      : null;
+    const previousLedger = ledger;
+    const orderById = new Map(orderedIds.map((id, idx) => [id, idx]));
+    const targetLabelObj = targetLabelId
+      ? labels.find((l) => l.id === targetLabelId) ?? null
+      : null;
+
+    setActionError(null);
+    setLedger((prev) => {
+      const updated = prev.entries.map((entry) => {
+        const nextSort = orderById.get(entry.id);
+        if (entry.id === movedItemId && movedEntry) {
+          return {
+            ...entry,
+            labelIdSnapshot: targetLabelId,
+            labelName: targetLabelObj ? targetLabelObj.name : null,
+            sortOrder: nextSort ?? entry.sortOrder,
+          };
+        }
+        return nextSort !== undefined ? { ...entry, sortOrder: nextSort } : entry;
+      });
+      updated.sort((a, b) => a.sortOrder - b.sortOrder);
+      return { ...prev, entries: updated };
+    });
+
+    try {
+      await reorderDayEntries(ledger.date, orderedIds, movedEntry);
+    } catch (err) {
+      setLedger(previousLedger);
+      setActionError(normalizeIpcError(err));
+    }
+  }
 
   const headingLabel = isToday
     ? 'Today'
@@ -564,56 +578,35 @@ export function TodayView({
               : `All tasks for ${isToday ? 'Today' : ledger.date} are completed.`}
           </p>
         ) : (
-          <div className="space-y-4">
-            {groupedEntries.map((group) => (
-              <section
-                key={group.key}
-                aria-label={`Label group: ${group.name}`}
-                className="space-y-1"
-              >
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  {group.name}
-                </h3>
-                <TaskList
-                  items={group.entries.map((entry) => ({
-                    id: entry.id,
-                    title: entry.titleSnapshot,
-                    isCompleted: entry.status === 'completed',
-                    dueDate: entry.dueDate,
-                    labelId: entry.labelIdSnapshot,
-                    labelName: entry.labelName,
-                  }))}
-                  labels={labels}
-                  labelPathById={labelPathById}
-                  today={today}
-                  canEdit={canEdit}
-                  editingId={editingEntryId}
-                  duePickerId={duePickerEntryId}
-                  onStartEdit={(item) => {
-                    const entry = group.entries.find((e) => e.id === item.id);
-                    if (entry) {
-                      startEditing(entry);
-                    }
-                  }}
-                  onCancelEdit={cancelEditing}
-                  onSaveEdit={(item, next) => saveEdit(item.id, next)}
-                  onToggleCompletion={(id) => handleToggleCompletion(id)}
-                  onUpdateDueDate={(id, dueDate) =>
-                    handleUpdateDueDate(id, dueDate)
-                  }
-                  onUpdateLabel={(id, labelId) =>
-                    handleUpdateLabel(id, labelId)
-                  }
-                  onDelete={(id) => handleDeleteEntry(id)}
-                  onToggleDuePicker={(id) =>
-                    setDuePickerEntryId((prev) => (prev === id ? null : id))
-                  }
-                  onCloseDuePicker={() => setDuePickerEntryId(null)}
-                  onOpenSettings={onOpenSettings}
-                />
-              </section>
-            ))}
-          </div>
+          <LabelGroupBoard
+            groups={groupedEntries}
+            labels={labels}
+            labelPathById={labelPathById}
+            today={today}
+            canEdit={canEdit}
+            editingId={editingEntryId}
+            duePickerId={duePickerEntryId}
+            onStartEdit={(item) => {
+              const entry = entries.find((e) => e.id === item.id);
+              if (entry) {
+                startEditing(entry);
+              }
+            }}
+            onCancelEdit={cancelEditing}
+            onSaveEdit={(item, next) => saveEdit(item.id, next)}
+            onToggleCompletion={(id) => handleToggleCompletion(id)}
+            onUpdateDueDate={(id, dueDate) => handleUpdateDueDate(id, dueDate)}
+            onUpdateLabel={(id, labelId) => handleUpdateLabel(id, labelId)}
+            onDelete={(id) => handleDeleteEntry(id)}
+            onToggleDuePicker={(id) =>
+              setDuePickerEntryId((prev) => (prev === id ? null : id))
+            }
+            onCloseDuePicker={() => setDuePickerEntryId(null)}
+            onOpenSettings={onOpenSettings}
+            onLabelsReordered={setLabels}
+            onReorderTaskDrop={handleReorderTaskDrop}
+            onError={setActionError}
+          />
         )}
         </div>
       </div>

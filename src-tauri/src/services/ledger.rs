@@ -2,7 +2,7 @@ use crate::error::AppError;
 use chrono::{Duration, Local, NaiveDate};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1273,6 +1273,214 @@ pub fn delete_task(conn: &mut Connection, task_id: &str, today: &str) -> Result<
     Ok(())
 }
 
+/// Optional cross-label move payload when reordering daily task entries.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedEntryLabel {
+    pub entry_id: String,
+    pub target_label_id: Option<String>,
+}
+
+/// Optional cross-label move payload when reordering tasks by `task_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedTaskLabel {
+    pub task_id: String,
+    pub target_label_id: Option<String>,
+}
+
+fn validate_unique_ids(ids: &[String], kind: &str) -> Result<Vec<String>, AppError> {
+    let mut seen = HashSet::with_capacity(ids.len());
+    let mut trimmed_ids = Vec::with_capacity(ids.len());
+    for raw in ids {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::validation(format!("{kind} ID must not be empty")));
+        }
+        if !seen.insert(trimmed.to_string()) {
+            return Err(AppError::validation(format!(
+                "Duplicate {kind} ID '{trimmed}' in reorder request"
+            )));
+        }
+        trimmed_ids.push(trimmed.to_string());
+    }
+    Ok(trimmed_ids)
+}
+
+/// Atomically reorders `task_day_entries` for `task_date` (`Today` or `D - 1`) and optionally
+/// moves an entry to another active label (or `None` for **No label**).
+/// Syncs `tasks.label_id` and `tasks.sort_order` only when `task_date == today`, preserving `< Today`
+/// historical snapshots (`INV-1`).
+pub fn reorder_day_entries(
+    conn: &mut Connection,
+    task_date: &str,
+    today: &str,
+    ordered_entry_ids: &[String],
+    moved_entry: Option<&MovedEntryLabel>,
+) -> Result<(), AppError> {
+    let target_parsed = parse_local_date(task_date)?;
+    let today_parsed = parse_local_date(today)?;
+    if !is_editable_date(target_parsed, today_parsed) {
+        return Err(AppError::validation(
+            "Cannot reorder tasks outside Today or yesterday (D - 1)",
+        ));
+    }
+
+    let date_str = target_parsed.format("%Y-%m-%d").to_string();
+    let is_today = target_parsed == today_parsed;
+    let validated_ids = validate_unique_ids(ordered_entry_ids, "Task entry")?;
+
+    let resolved_move = match moved_entry {
+        Some(m) => {
+            let entry_id = m.entry_id.trim();
+            if entry_id.is_empty() {
+                return Err(AppError::validation("Moved task entry ID must not be empty"));
+            }
+            let (resolved_label_id, _) =
+                resolve_optional_active_label(conn, m.target_label_id.as_deref())?;
+            Some((entry_id.to_string(), resolved_label_id))
+        }
+        None => None,
+    };
+
+    let tx = conn.transaction()?;
+
+    let mut entry_task_ids: Vec<(String, String)> = Vec::with_capacity(validated_ids.len());
+    for entry_id in &validated_ids {
+        let task_id: Option<String> = tx
+            .query_row(
+                "SELECT e.task_id
+                 FROM task_day_entries e
+                 JOIN tasks t ON t.id = e.task_id
+                 WHERE e.id = ?1 AND e.task_date = ?2 AND t.deleted_at IS NULL",
+                rusqlite::params![entry_id, date_str],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let task_id = task_id.ok_or_else(|| {
+            AppError::validation(format!(
+                "Task entry '{entry_id}' not found for {date_str}"
+            ))
+        })?;
+        entry_task_ids.push((entry_id.clone(), task_id));
+    }
+
+    if let Some((moved_entry_id, resolved_label_id)) = resolved_move {
+        let moved_task_id: Option<String> = tx
+            .query_row(
+                "SELECT e.task_id
+                 FROM task_day_entries e
+                 JOIN tasks t ON t.id = e.task_id
+                 WHERE e.id = ?1 AND e.task_date = ?2 AND t.deleted_at IS NULL",
+                rusqlite::params![moved_entry_id, date_str],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let moved_task_id = moved_task_id.ok_or_else(|| {
+            AppError::validation(format!(
+                "Task entry '{moved_entry_id}' not found for {date_str}"
+            ))
+        })?;
+
+        tx.execute(
+            "UPDATE task_day_entries
+             SET label_id_snapshot = ?1
+             WHERE id = ?2 AND task_date = ?3",
+            rusqlite::params![resolved_label_id, moved_entry_id, date_str],
+        )?;
+
+        if is_today {
+            tx.execute(
+                "UPDATE tasks SET label_id = ?1 WHERE id = ?2",
+                rusqlite::params![resolved_label_id, moved_task_id],
+            )?;
+        }
+    }
+
+    for (idx, (entry_id, task_id)) in entry_task_ids.iter().enumerate() {
+        let sort_order = idx as i64;
+        tx.execute(
+            "UPDATE task_day_entries
+             SET sort_order = ?1
+             WHERE id = ?2 AND task_date = ?3",
+            rusqlite::params![sort_order, entry_id, date_str],
+        )?;
+        if is_today {
+            tx.execute(
+                "UPDATE tasks SET sort_order = ?1 WHERE id = ?2",
+                rusqlite::params![sort_order, task_id],
+            )?;
+        }
+    }
+
+    tx.commit()?;
+    Ok(())
+}
+
+/// Atomically reorders `tasks.sort_order` (and optionally moves a task to another active label)
+/// while syncing only `Today`'s `task_day_entries` snapshots (`INV-1`).
+pub fn reorder_tasks(
+    conn: &mut Connection,
+    today: &str,
+    ordered_task_ids: &[String],
+    moved_task: Option<&MovedTaskLabel>,
+) -> Result<(), AppError> {
+    let today_str = parse_local_date(today)?.format("%Y-%m-%d").to_string();
+    let validated_ids = validate_unique_ids(ordered_task_ids, "Task")?;
+
+    let resolved_move = match moved_task {
+        Some(m) => {
+            let task_id = m.task_id.trim();
+            if task_id.is_empty() {
+                return Err(AppError::validation("Moved task ID must not be empty"));
+            }
+            let (resolved_label_id, _) =
+                resolve_optional_active_label(conn, m.target_label_id.as_deref())?;
+            Some((task_id.to_string(), resolved_label_id))
+        }
+        None => None,
+    };
+
+    let tx = conn.transaction()?;
+
+    for task_id in &validated_ids {
+        let _ = fetch_active_task(&tx, task_id)?;
+    }
+
+    if let Some((moved_task_id, resolved_label_id)) = resolved_move {
+        let _ = fetch_active_task(&tx, &moved_task_id)?;
+        tx.execute(
+            "UPDATE tasks SET label_id = ?1 WHERE id = ?2",
+            rusqlite::params![resolved_label_id, moved_task_id],
+        )?;
+        tx.execute(
+            "UPDATE task_day_entries
+             SET label_id_snapshot = ?1
+             WHERE task_id = ?2 AND task_date = ?3",
+            rusqlite::params![resolved_label_id, moved_task_id, today_str],
+        )?;
+    }
+
+    for (idx, task_id) in validated_ids.iter().enumerate() {
+        let sort_order = idx as i64;
+        tx.execute(
+            "UPDATE tasks SET sort_order = ?1 WHERE id = ?2",
+            rusqlite::params![sort_order, task_id],
+        )?;
+        tx.execute(
+            "UPDATE task_day_entries
+             SET sort_order = ?1
+             WHERE task_id = ?2 AND task_date = ?3",
+            rusqlite::params![sort_order, task_id, today_str],
+        )?;
+    }
+
+    tx.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2064,5 +2272,156 @@ mod tests {
         let blank_err = update_task_title(&mut conn, &initial.task_id, today, "   ")
             .expect_err("blank or deleted");
         assert_eq!(blank_err.code, "VALIDATION_ERROR");
+    }
+
+    #[test]
+    fn reorder_day_entries_persists_within_and_across_labels_without_mutating_past_snapshots() {
+        let (_dir, mut conn) = setup_db();
+        let d_minus_2 = "2026-12-01";
+        let d_minus_1 = "2026-12-02";
+        let today = "2026-12-03";
+
+        let work = crate::services::labels::create_label(&conn, "Work", None).unwrap();
+        let personal = crate::services::labels::create_label(&conn, "Personal", None).unwrap();
+        let archived = crate::services::labels::create_label(&conn, "Old", None).unwrap();
+        crate::services::labels::archive_label(&conn, &archived.id).unwrap();
+
+        let t1 = create_task_for_date(&mut conn, d_minus_1, d_minus_1, "First", Some(&work.id), None)
+            .unwrap();
+        let t2 = create_task_for_date(&mut conn, d_minus_1, d_minus_1, "Second", Some(&work.id), None)
+            .unwrap();
+        let t3 = create_task_for_date(&mut conn, d_minus_1, d_minus_1, "Third", Some(&personal.id), None)
+            .unwrap();
+
+        let today_ledger = list_today_entries(&mut conn, today).unwrap();
+        let e1 = today_ledger.entries.iter().find(|e| e.task_id == t1.task_id).unwrap().clone();
+        let e2 = today_ledger.entries.iter().find(|e| e.task_id == t2.task_id).unwrap().clone();
+        let e3 = today_ledger.entries.iter().find(|e| e.task_id == t3.task_id).unwrap().clone();
+
+        // Within-group reorder on Today updates entry and task sort_order, leaving D - 1 untouched.
+        reorder_day_entries(
+            &mut conn,
+            today,
+            today,
+            &[e2.id.clone(), e1.id.clone()],
+            None,
+        )
+        .expect("reorder within Work");
+
+        let reordered_today = list_today_entries(&mut conn, today).unwrap();
+        let work_titles: Vec<&str> = reordered_today
+            .entries
+            .iter()
+            .filter(|e| e.label_id_snapshot.as_deref() == Some(work.id.as_str()))
+            .map(|e| e.title_snapshot.as_str())
+            .collect();
+        assert_eq!(work_titles, vec!["Second", "First"]);
+
+        // Cross-label move of e3 into Work at index 0 updates tasks.label_id and Today snapshot only.
+        reorder_day_entries(
+            &mut conn,
+            today,
+            today,
+            &[e3.id.clone(), e2.id.clone(), e1.id.clone()],
+            Some(&MovedEntryLabel {
+                entry_id: e3.id.clone(),
+                target_label_id: Some(work.id.clone()),
+            }),
+        )
+        .expect("move e3 into Work");
+
+        let after_move = list_today_entries(&mut conn, today).unwrap();
+        let moved_titles: Vec<&str> = after_move
+            .entries
+            .iter()
+            .filter(|e| e.label_id_snapshot.as_deref() == Some(work.id.as_str()))
+            .map(|e| e.title_snapshot.as_str())
+            .collect();
+        assert_eq!(moved_titles, vec!["Third", "Second", "First"]);
+
+        // D - 1 snapshots remain untouched (INV-1).
+        let d_minus_1_entries = query_entries_for_date(&conn, d_minus_1).unwrap();
+        let d_minus_1_t3 = d_minus_1_entries.iter().find(|e| e.task_id == t3.task_id).unwrap();
+        assert_eq!(
+            d_minus_1_t3.label_id_snapshot.as_deref(),
+            Some(personal.id.as_str())
+        );
+
+        // D - 2 is rejected as read-only.
+        let past_err = reorder_day_entries(&mut conn, d_minus_2, today, &[e1.id.clone()], None)
+            .expect_err("D - 2 read-only");
+        assert_eq!(past_err.code, "VALIDATION_ERROR");
+
+        // Archived target label is rejected.
+        let archived_err = reorder_day_entries(
+            &mut conn,
+            today,
+            today,
+            &[e1.id.clone()],
+            Some(&MovedEntryLabel {
+                entry_id: e1.id.clone(),
+                target_label_id: Some(archived.id.clone()),
+            }),
+        )
+        .expect_err("archived label rejected");
+        assert_eq!(archived_err.code, "VALIDATION_ERROR");
+
+        // Duplicate or unknown entry IDs are rejected.
+        let dup_err =
+            reorder_day_entries(&mut conn, today, today, &[e1.id.clone(), e1.id.clone()], None)
+                .expect_err("duplicate entry ID");
+        assert_eq!(dup_err.code, "VALIDATION_ERROR");
+
+        let missing_err =
+            reorder_day_entries(&mut conn, today, today, &["missing".to_string()], None)
+                .expect_err("missing entry ID");
+        assert_eq!(missing_err.code, "VALIDATION_ERROR");
+    }
+
+    #[test]
+    fn reorder_tasks_updates_task_order_and_syncs_today_only() {
+        let (_dir, mut conn) = setup_db();
+        let d_minus_1 = "2026-12-02";
+        let today = "2026-12-03";
+
+        let parent = crate::services::labels::create_label(&conn, "Parent", None).unwrap();
+        let child = crate::services::labels::create_label(&conn, "Child", Some(&parent.id)).unwrap();
+
+        let t1 = create_task_for_date(&mut conn, d_minus_1, d_minus_1, "Alpha", Some(&parent.id), None)
+            .unwrap();
+        let t2 = create_task_for_date(&mut conn, d_minus_1, d_minus_1, "Beta", Some(&parent.id), None)
+            .unwrap();
+        let t3 = create_task_for_date(&mut conn, d_minus_1, d_minus_1, "Gamma", Some(&child.id), None)
+            .unwrap();
+        let _ = list_today_entries(&mut conn, today).unwrap();
+
+        // Move t3 into parent at position 0.
+        reorder_tasks(
+            &mut conn,
+            today,
+            &[t3.task_id.clone(), t2.task_id.clone(), t1.task_id.clone()],
+            Some(&MovedTaskLabel {
+                task_id: t3.task_id.clone(),
+                target_label_id: Some(parent.id.clone()),
+            }),
+        )
+        .expect("reorder and move task");
+
+        let label_view = get_label_view(&conn, &parent.id).unwrap();
+        let direct_titles: Vec<&str> = label_view
+            .direct_tasks
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect();
+        assert_eq!(direct_titles, vec!["Gamma", "Beta", "Alpha"]);
+
+        // Today snapshot reflects move, D - 1 snapshot remains Child.
+        let today_entries = query_entries_for_date(&conn, today).unwrap();
+        let today_t3 = today_entries.iter().find(|e| e.task_id == t3.task_id).unwrap();
+        assert_eq!(today_t3.label_id_snapshot.as_deref(), Some(parent.id.as_str()));
+
+        let d1_entries = query_entries_for_date(&conn, d_minus_1).unwrap();
+        let d1_t3 = d1_entries.iter().find(|e| e.task_id == t3.task_id).unwrap();
+        assert_eq!(d1_t3.label_id_snapshot.as_deref(), Some(child.id.as_str()));
     }
 }

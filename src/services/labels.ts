@@ -43,6 +43,16 @@ export function restoreLabel(id: string): Promise<Label> {
   return invokeIpc<Label>('restore_label', { id });
 }
 
+export function reorderLabels(
+  parentId: string | null,
+  orderedLabelIds: string[],
+): Promise<void> {
+  return invokeIpc<void>('reorder_labels', {
+    parentId,
+    orderedLabelIds,
+  });
+}
+
 export const VIRTUAL_NO_LABEL = 'No label';
 
 export interface LabelTreeNode {

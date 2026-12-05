@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { FormEvent, KeyboardEvent } from 'react';
+import type { DragEvent, FormEvent, KeyboardEvent } from 'react';
 import type { AppError } from '../services/ipc';
 import { normalizeIpcError } from '../services/ipc';
 import type { Label, LabelTreeNode } from '../services/labels';
@@ -10,9 +10,28 @@ import {
   listArchivedLabels,
   listLabels,
   renameLabel,
+  reorderLabels,
   reparentLabel,
   restoreLabel,
 } from '../services/labels';
+
+const SETTINGS_LABEL_DRAG_MIME = 'application/x-task-desk-settings-label';
+
+function moveIdInList(
+  ids: string[],
+  draggedId: string,
+  targetId: string,
+): string[] {
+  const fromIdx = ids.indexOf(draggedId);
+  const toIdx = ids.indexOf(targetId);
+  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) {
+    return ids;
+  }
+  const next = [...ids];
+  const [moved] = next.splice(fromIdx, 1);
+  next.splice(toIdx, 0, moved);
+  return next;
+}
 
 export function SettingsView() {
   const [labels, setLabels] = useState<Label[]>([]);
@@ -26,6 +45,11 @@ export function SettingsView() {
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
+  const [draggingLabel, setDraggingLabel] = useState<{
+    labelId: string;
+    parentId: string | null;
+  } | null>(null);
+  const [dragOverLabelId, setDragOverLabelId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -249,18 +273,128 @@ export function SettingsView() {
     }
   }
 
+  function clearDragState() {
+    setDraggingLabel(null);
+    setDragOverLabelId(null);
+  }
+
+  function handleLabelDragStart(label: Label, event: DragEvent<HTMLElement>) {
+    setDraggingLabel({
+      labelId: label.id,
+      parentId: label.parentId ?? null,
+    });
+    event.dataTransfer?.setData(SETTINGS_LABEL_DRAG_MIME, label.id);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+    }
+  }
+
+  async function handleLabelDrop(targetLabel: Label) {
+    if (!draggingLabel) {
+      return;
+    }
+    const { labelId: draggedId, parentId: draggedParentId } = draggingLabel;
+    clearDragState();
+
+    const targetParentId = targetLabel.parentId ?? null;
+    if (draggedId === targetLabel.id || draggedParentId !== targetParentId) {
+      return;
+    }
+
+    const siblingIds = labels
+      .filter((item) => (item.parentId ?? null) === targetParentId)
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((item) => item.id);
+    const orderedIds = moveIdInList(siblingIds, draggedId, targetLabel.id);
+    if (orderedIds.every((id, idx) => id === siblingIds[idx])) {
+      return;
+    }
+
+    const previousLabels = labels;
+    const orderById = new Map(orderedIds.map((id, idx) => [id, idx]));
+
+    setError(null);
+    setLabels((prev) => {
+      const next = prev.map((item) => {
+        const nextOrder = orderById.get(item.id);
+        return nextOrder !== undefined ? { ...item, sortOrder: nextOrder } : item;
+      });
+      next.sort((a, b) => a.sortOrder - b.sortOrder);
+      return next;
+    });
+
+    try {
+      await reorderLabels(targetParentId, orderedIds);
+    } catch (err) {
+      setLabels(previousLabels);
+      setError(normalizeIpcError(err));
+    }
+  }
+
   function renderNode(node: LabelTreeNode, depth: number) {
     const { label, children } = node;
     const isEditing = editingId === label.id;
     const indentPx = Math.min(depth, 5) * 20;
+    const isDropTarget = dragOverLabelId === label.id;
 
     return (
       <li key={label.id} className="space-y-1.5">
         <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2"
+          onDragOver={(event) => {
+            if (
+              !draggingLabel ||
+              draggingLabel.labelId === label.id ||
+              draggingLabel.parentId !== (label.parentId ?? null)
+            ) {
+              return;
+            }
+            event.preventDefault();
+            if (event.dataTransfer) {
+              event.dataTransfer.dropEffect = 'move';
+            }
+            setDragOverLabelId(label.id);
+          }}
+          onDrop={(event) => {
+            if (!draggingLabel) {
+              return;
+            }
+            event.preventDefault();
+            void handleLabelDrop(label);
+          }}
+          className={`group flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-white px-3 py-2 transition-colors ${
+            isDropTarget
+              ? 'border-slate-400 ring-2 ring-slate-200'
+              : 'border-slate-200'
+          }`}
           style={{ marginLeft: `${indentPx}px` }}
         >
           <div className="flex min-w-0 flex-1 items-center gap-2">
+            {!isEditing && (
+              <button
+                type="button"
+                aria-label={`Reorder ${label.name}`}
+                title="Drag to reorder"
+                draggable
+                onDragStart={(event) => handleLabelDragStart(label, event)}
+                onDragEnd={clearDragState}
+                className="shrink-0 cursor-grab rounded p-0.5 text-slate-400 opacity-0 transition-opacity hover:text-slate-600 focus:opacity-100 focus:outline-none group-hover:opacity-100 group-focus-within:opacity-100 active:cursor-grabbing"
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 16 16"
+                  fill="currentColor"
+                  className="h-3.5 w-3.5"
+                  aria-hidden="true"
+                >
+                  <circle cx="5.5" cy="3.5" r="1.25" />
+                  <circle cx="10.5" cy="3.5" r="1.25" />
+                  <circle cx="5.5" cy="8" r="1.25" />
+                  <circle cx="10.5" cy="8" r="1.25" />
+                  <circle cx="5.5" cy="12.5" r="1.25" />
+                  <circle cx="10.5" cy="12.5" r="1.25" />
+                </svg>
+              </button>
+            )}
             {depth > 0 && (
               <span className="text-xs text-slate-400" aria-hidden="true">
                 ↳
